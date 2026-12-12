@@ -365,9 +365,44 @@ async function fetchDrand() {
   } catch { return null; }
 }
 // Webhook 通知：楼主在设置里填地址，自动开奖完成/领奖/替补顺延时 POST JSON 过去
+async function sendTelegram(env, settings, text) {
+  if (!settings.tg_token_enc || !settings.tg_chat_id) return { ok: false, error: "未配置 TG" };
+  const token = await decryptText(env.SESSION_SECRET, settings.tg_token_enc);
+  const ctrl = new AbortController();
+  const timer = setTimeout(() => ctrl.abort(), 5000);
+  try {
+    const r = await fetch(`https://api.telegram.org/bot${token}/sendMessage`, {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ chat_id: settings.tg_chat_id, text, disable_web_page_preview: true }),
+      signal: ctrl.signal,
+    });
+    clearTimeout(timer);
+    const d = await r.json().catch(() => ({}));
+    return d.ok ? { ok: true } : { ok: false, error: d.description || ("TG 返回 " + r.status) };
+  } catch (e) {
+    clearTimeout(timer);
+    return { ok: false, error: "连不上 TG：" + e.message };
+  }
+}
+async function handleTgTest(env, req) {
+  const session = await getSession(env, req);
+  if (!session) return json({ ok: false, error: "请先登录" }, 401);
+  const body = await req.json().catch(() => ({}));
+  const settings = await getSettings(env, session.username);
+  if (body.tg_token) settings.tg_token_enc = await encryptText(env.SESSION_SECRET, String(body.tg_token).trim());
+  if (body.tg_chat_id) settings.tg_chat_id = String(body.tg_chat_id).trim();
+  if (!settings.tg_token_enc || !settings.tg_chat_id) {
+    return json({ ok: false, error: "先填 Bot Token 和 Chat ID" }, 400);
+  }
+  const r = await sendTelegram(env, settings, "✅ 許諾抽奖 TG 通知测试成功。自动开奖完成、奖品被领取、替补顺延、奖品池库存不足时，都会发到这里。");
+  return json(r.ok ? { ok: true } : { ok: false, error: r.error }, r.ok ? 200 : 400);
+}
 async function notifyWebhook(env, username, event, text, extra = {}) {
   try {
     const settings = await getSettings(env, username);
+    // TG 通知（和 Webhook 并行，互不影响）
+    sendTelegram(env, settings, text).catch(() => {});
     const hook = settings.webhook;
     if (!hook || !/^https:\/\//.test(hook)) return;
     const ctrl = new AbortController();
@@ -1236,7 +1271,9 @@ async function handleSettings(env, req) {
   const session = await getSession(env, req);
   if (!session) return json({ ok: false, error: "请先登录" }, 401);
   if (req.method === "GET") {
-    return json({ ok: true, settings: await getSettings(env, session.username) });
+    const s = await getSettings(env, session.username);
+    const { tg_token_enc, ...safe } = s;
+    return json({ ok: true, settings: { ...safe, tg_configured: !!tg_token_enc } });
   }
   const body = await req.json().catch(() => ({}));
   const settings = {
@@ -1259,6 +1296,18 @@ async function handleSettings(env, req) {
     const prevHook = await getSettings(env, session.username);
     if (prevHook.webhook) settings.webhook = prevHook.webhook;
   }
+  {
+    const prevTg = await getSettings(env, session.username);
+    if (prevTg.tg_token_enc) settings.tg_token_enc = prevTg.tg_token_enc;
+    if (prevTg.tg_chat_id) settings.tg_chat_id = prevTg.tg_chat_id;
+    if (body.tg_token) {
+      settings.tg_token_enc = await encryptText(env.SESSION_SECRET, String(body.tg_token).trim().slice(0, 200));
+    }
+    if (body.tg_clear) { delete settings.tg_token_enc; delete settings.tg_chat_id; }
+    if (body.tg_chat_id !== undefined && String(body.tg_chat_id).trim()) {
+      settings.tg_chat_id = String(body.tg_chat_id).trim().slice(0, 40);
+    }
+  }
   if (Array.isArray(body.templates)) {
     settings.templates = body.templates.slice(0, 10)
       .filter((t) => t && typeof t === "object" && t.name && t.data && JSON.stringify(t.data).length < 4000)
@@ -1268,7 +1317,8 @@ async function handleSettings(env, req) {
     if (Array.isArray(prev.templates)) settings.templates = prev.templates;
   }
   await env.LOTTERY_KV.put("settings:" + session.username.toLowerCase(), JSON.stringify(settings));
-  return json({ ok: true, settings });
+  const { tg_token_enc, ...safeSettings } = settings;
+  return json({ ok: true, settings: { ...safeSettings, tg_configured: !!tg_token_enc } });
 }
 async function handleMyStatus(env, req) {
   const session = await getSession(env, req);
@@ -2134,6 +2184,16 @@ $('saveSettingsBtn').onclick=async()=>{
   const d=await (await fetch('/api/settings',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify(body)})).json();
   $('settingsMsg').innerHTML=d.ok?'<span class="ok">已保存，下次打开自动填好；黑名单立即生效。</span>':'<span class="err">'+escapeHtml(d.error||'保存失败')+'</span>';
 };
+const tgTestBtn=document.getElementById('tgTestBtn');
+if(tgTestBtn)tgTestBtn.onclick=async()=>{
+  const msg=document.getElementById('tgMsg');
+  msg.textContent='发送中…';
+  const d=await (await fetch('/api/tg-test',{method:'POST',headers:{'Content-Type':'application/json'},
+    body:JSON.stringify({tg_token:document.getElementById('tgToken').value.trim(),
+      tg_chat_id:document.getElementById('tgChatId').value.trim()})})).json();
+  msg.innerHTML=d.ok?'<span class="ok">测试消息已发送，去 TG 看看。记得点下面「保存设置」保存。</span>'
+    :'<span class="err">'+escapeHtml(d.error||'发送失败')+'</span>';
+};
 $('checkBtn').onclick=async()=>{
   const topic=$('checkTopic').value.trim();
   if(!topic){$('checkMsg').textContent='先贴帖子链接';return;}
@@ -2944,7 +3004,13 @@ ${navHtml("panel", userNav(session))}
     <p class="muted">默认中奖人数 ${settings.count || 1} · 满人数开奖 ${settings.threshold || 10} 人${settings.keyword ? ` · 关键词「${esc(settings.keyword)}」` : ""}。在首页改好数值后点「保存默认设置」更新。</p>
     <label>黑名单用户名（空格或逗号分隔，在你所有抽奖里自动排除）</label>
     <textarea id="blacklist" style="min-height:60px" placeholder="例如：user1 user2">${esc((settings.blacklist || []).join(" "))}</textarea>
-    <label>Webhook 通知地址（选填，https；自动开奖完成、奖品被领取、替补顺延时 POST JSON 通知，可接自己的 TG bot）</label>
+    <label>TG 通知 Bot Token（@BotFather 创建机器人获得，加密存储${settings.tg_token_enc ? "；已保存，留空不改" : ""}）</label>
+    <input type="password" id="tgToken" placeholder="${settings.tg_token_enc ? "已保存，留空不改" : "123456:ABC-DEF…"}" autocomplete="off">
+    <label>TG Chat ID（先给机器人发条消息，再用 @userinfobot 查自己的数字 ID）</label>
+    <input type="text" id="tgChatId" placeholder="例如：123456789" value="${esc(settings.tg_chat_id || "")}">
+    <button class="btn ghost" id="tgTestBtn">发送 TG 测试消息</button>
+    <p id="tgMsg" class="muted"></p>
+    <label>Webhook 通知地址（选填，https；自动开奖完成、奖品被领取、替补顺延时 POST JSON 通知）</label>
     <input type="text" id="webhook" placeholder="https://…" value="${esc(settings.webhook || "")}">
     <button class="btn ghost" id="saveBlacklistBtn">保存设置</button>
     <p id="settingsMsg" class="muted"></p>
@@ -2998,7 +3064,8 @@ $('drawSearch').addEventListener('input',function(){
 $('saveBlacklistBtn').onclick=async()=>{
   const cur=await (await fetch('/api/settings')).json();
   const s=cur.ok?cur.settings:{};
-  const body={count:s.count||1,keyword:s.keyword||'',exclude:s.exclude||'',threshold:s.threshold||10,blacklist:$('blacklist').value.trim(),webhook:$('webhook').value.trim(),pool_warn:parseInt(document.getElementById('poolWarn')?.value)||0};
+  const body={count:s.count||1,keyword:s.keyword||'',exclude:s.exclude||'',threshold:s.threshold||10,blacklist:$('blacklist').value.trim(),webhook:$('webhook').value.trim(),pool_warn:parseInt(document.getElementById('poolWarn')?.value)||0,
+    tg_token:document.getElementById('tgToken')?.value.trim()||'',tg_chat_id:document.getElementById('tgChatId')?.value.trim()||''};
   const d=await (await fetch('/api/settings',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify(body)})).json();
   $('settingsMsg').innerHTML=d.ok?'<span class="ok">已保存，黑名单和 Webhook 立即生效。</span>':'<span class="err">'+escapeHtml(d.error||'保存失败')+'</span>';
 };
@@ -3473,6 +3540,7 @@ export default {
       if (path === "/api/void-winner" && req.method === "POST") return handleVoidWinner(env, req);
       if (path === "/api/promote-backup" && req.method === "POST") return handlePromoteBackup(env, req);
       if (path === "/api/message" && req.method === "POST") return handleMessage(env, req);
+      if (path === "/api/tg-test" && req.method === "POST") return handleTgTest(env, req);
       if (path === "/api/settings") return handleSettings(env, req);
       if (path === "/api/pool") return handlePool(env, req);
       if (path === "/api/my-status" && req.method === "POST") return handleMyStatus(env, req);
