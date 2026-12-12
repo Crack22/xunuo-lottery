@@ -1,0 +1,6 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="1000" height="614" viewBox="0 0 1000 614">
+<rect width="1000" height="614" fill="#0a0a0a"/>
+<text x="60" y="80" fill="#fff" font-size="44" font-weight="700">开奖结果</text>
+<text x="60" y="150" fill="#999" font-size="23">🎉 中奖名单 · 结果公开可验证</text><rect x="50" y="160" width="900" height="64" rx="14" fill="#141414" stroke="#2a2a2a"/><text x="75" y="200" fill="#eee" font-size="24">#12  @alice   一等奖</text><rect x="50" y="244" width="900" height="64" rx="14" fill="#141414" stroke="#2a2a2a"/><text x="75" y="284" fill="#eee" font-size="24">#34  @bob     二等奖</text><rect x="50" y="328" width="900" height="64" rx="14" fill="#141414" stroke="#2a2a2a"/><text x="75" y="368" fill="#eee" font-size="24">#56  @carol   二等奖</text><text x="60" y="446" fill="#999" font-size="23">随机种子 + drand 信标随机数已公布，可独立验证</text><rect x="50" y="456" width="900" height="64" rx="14" fill="#c9a86a"/><text x="500" y="496" fill="#000" font-size="25" font-weight="700" text-anchor="middle">中奖人登录自助领取奖品</text>
+<text x="500" y="584" fill="#c9a86a" font-size="22" text-anchor="middle">許諾抽奖</text>
+</svg>

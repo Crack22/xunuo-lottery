@@ -4,6 +4,16 @@ Discourse 论坛帖子抽奖站：用论坛账号登录，给自己发的帖子�
 单文件 Cloudflare Worker + KV，零依赖，免费版额度可跑。
 
 
+## 预览
+
+| 首页 | 面板 |
+|---|---|
+| ![首页](docs/preview-home.svg) | ![面板](docs/preview-panel.svg) |
+
+| 开奖结果 | 可参与的抽奖 |
+|---|---|
+| ![开奖结果](docs/preview-result.svg) | ![可参与的抽奖](docs/preview-join.svg) |
+
 ## 功能
 
 ### 开奖方式

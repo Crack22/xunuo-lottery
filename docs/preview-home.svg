@@ -1,0 +1,6 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="1000" height="706" viewBox="0 0 1000 706">
+<rect width="1000" height="706" fill="#0a0a0a"/>
+<text x="60" y="80" fill="#fff" font-size="44" font-weight="700">許諾抽奖 · 首页</text>
+<text x="60" y="150" fill="#999" font-size="23">我要开奖 · 面板 · 可参与的抽奖 · 公开抽奖名单 · 数据榜</text><text x="60" y="194" fill="#c9a86a" font-size="30" font-weight="700">开奖设置</text><rect x="50" y="212" width="900" height="64" rx="14" fill="#141414" stroke="#2a2a2a"/><text x="75" y="252" fill="#eee" font-size="24">帖子链接  https://forum.example.com/t/topic/22</text><rect x="50" y="296" width="900" height="64" rx="14" fill="#141414" stroke="#2a2a2a"/><text x="75" y="336" fill="#eee" font-size="24">中奖人数 3 · 关键词「庆祝」· 奖品说明</text><rect x="50" y="380" width="900" height="64" rx="14" fill="#141414" stroke="#2a2a2a"/><text x="75" y="420" fill="#eee" font-size="24">高级设置：分档 / 替补 / 权重 / 参与门槛</text><rect x="50" y="464" width="900" height="64" rx="14" fill="#c9a86a"/><text x="500" y="504" fill="#000" font-size="25" font-weight="700" text-anchor="middle">预览参与名单</text><rect x="50" y="548" width="900" height="64" rx="14" fill="#c9a86a"/><text x="500" y="588" fill="#000" font-size="25" font-weight="700" text-anchor="middle">立即开奖</text>
+<text x="500" y="676" fill="#c9a86a" font-size="22" text-anchor="middle">許諾抽奖</text>
+</svg>

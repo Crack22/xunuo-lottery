@@ -1,0 +1,6 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="1000" height="674" viewBox="0 0 1000 674">
+<rect width="1000" height="674" fill="#0a0a0a"/>
+<text x="60" y="80" fill="#fff" font-size="44" font-weight="700">抽奖面板</text>
+<text x="60" y="150" fill="#999" font-size="23">待自动开奖 1 · 未领奖品 0 · 奖品池库存 128 · 我的订阅 3</text><text x="60" y="194" fill="#c9a86a" font-size="30" font-weight="700">奖品池</text><rect x="50" y="212" width="900" height="64" rx="14" fill="#141414" stroke="#2a2a2a"/><text x="75" y="252" fill="#eee" font-size="24">月付卡 ×50  ████████████</text><rect x="50" y="296" width="900" height="64" rx="14" fill="#141414" stroke="#2a2a2a"/><text x="75" y="336" fill="#eee" font-size="24">年付卡 ×20  █████</text><rect x="50" y="380" width="900" height="64" rx="14" fill="#141414" stroke="#2a2a2a"/><text x="75" y="420" fill="#eee" font-size="24">体验卡 ×58  ██████████████</text><text x="60" y="498" fill="#c9a86a" font-size="30" font-weight="700">通知与加速</text><rect x="50" y="516" width="900" height="64" rx="14" fill="#141414" stroke="#2a2a2a"/><text x="75" y="556" fill="#eee" font-size="24">TG 通知 · 自带 Cloudflare 加速检查</text>
+<text x="500" y="644" fill="#c9a86a" font-size="22" text-anchor="middle">許諾抽奖</text>
+</svg>
