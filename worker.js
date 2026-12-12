@@ -672,24 +672,48 @@ async function mergeRecentWinners(env, session, opts, n) {
   return opts;
 }
 // 奖品池：楼主预存奖品，开奖时自动按顺序发放（加密存储）
-async function getPool(env, username) {
+// 按奖品分类单独库存：{ 分类名: [奖品...] }；旧版纯数组自动归入「默认库存」
+async function getPoolCats(env, username) {
   const raw = await env.LOTTERY_KV.get("pool:" + username.toLowerCase());
-  if (!raw) return [];
-  try { return JSON.parse(await decryptText(env.SESSION_SECRET, raw)); } catch { return []; }
+  if (!raw) return {};
+  try {
+    const data = JSON.parse(await decryptText(env.SESSION_SECRET, raw));
+    if (Array.isArray(data)) return data.length ? { "默认库存": data } : {};
+    return data && typeof data === "object" ? data : {};
+  } catch { return {}; }
 }
-async function putPool(env, username, pool) {
+async function putPoolCats(env, username, cats) {
   await env.LOTTERY_KV.put("pool:" + username.toLowerCase(),
-    await encryptText(env.SESSION_SECRET, JSON.stringify(pool)));
+    await encryptText(env.SESSION_SECRET, JSON.stringify(cats)));
+}
+function poolTotal(cats) {
+  return Object.values(cats).reduce((n, arr) => n + (Array.isArray(arr) ? arr.length : 0), 0);
+}
+function poolCatList(cats) {
+  return Object.entries(cats).map(([name, arr]) => ({ name, count: Array.isArray(arr) ? arr.length : 0 }));
+}
+async function takeFromPool(env, username, category, count) {
+  const cats = await getPoolCats(env, username);
+  const cat = category && cats[category] ? category : (cats["默认库存"] ? "默认库存" : Object.keys(cats)[0]);
+  const arr = cat ? cats[cat] : [];
+  if (!cat || arr.length < count) {
+    return { error: `奖品池「${category || cat || "默认库存"}」只有 ${arr.length} 份，不够 ${count} 位中奖人，先去面板补充` };
+  }
+  const taken = arr.slice(0, count);
+  cats[cat] = arr.slice(count);
+  await putPoolCats(env, username, cats);
+  return { prizes: taken, category: cat };
 }
 async function warnPoolLow(env, username) {
   try {
     const settings = await getSettings(env, username);
     if (!settings.pool_warn) return;
-    const pool = await getPool(env, username);
-    if (pool.length < settings.pool_warn) {
+    const cats = await getPoolCats(env, username);
+    const low = poolCatList(cats).filter((c) => c.count < settings.pool_warn);
+    if (low.length) {
       await notifyWebhook(env, username, "pool_low",
-        `奖品池库存不足：只剩 ${pool.length} 份，低于预警线 ${settings.pool_warn} 份，去面板补充：${SITE}/panel#pool`,
-        { pool_count: pool.length });
+        `奖品池库存不足：${low.map((c) => `「${c.name}」只剩 ${c.count} 份`).join("，")}，低于预警线 ${settings.pool_warn} 份，去面板补充：${SITE}/panel#pool`,
+        { pool_count: poolTotal(cats) });
     }
   } catch {}
 }
@@ -697,21 +721,27 @@ async function handlePool(env, req) {
   const session = await getSession(env, req);
   if (!session) return json({ ok: false, error: "请先登录" }, 401);
   if (req.method === "GET") {
-    const pool = await getPool(env, session.username);
-    return json({ ok: true, count: pool.length });
+    const cats = await getPoolCats(env, session.username);
+    return json({ ok: true, count: poolTotal(cats), categories: poolCatList(cats) });
   }
   const body = await req.json().catch(() => ({}));
-  const pool = await getPool(env, session.username);
+  const cats = await getPoolCats(env, session.username);
+  const category = String(body.category || "默认库存").trim().slice(0, 30) || "默认库存";
   if (body.action === "add") {
     const lines = String(body.text || "").split(/\r?\n/).map((s) => s.trim()).filter(Boolean).slice(0, 500);
     if (!lines.length) return json({ ok: false, error: "先填奖品，一行一份" }, 400);
-    pool.push(...lines);
-    await putPool(env, session.username, pool);
-    return json({ ok: true, count: pool.length, added: lines.length });
+    if (!cats[category] && Object.keys(cats).length >= 20) {
+      return json({ ok: false, error: "奖品分类最多 20 个" }, 400);
+    }
+    cats[category] = [...(cats[category] || []), ...lines].slice(0, 1000);
+    await putPoolCats(env, session.username, cats);
+    return json({ ok: true, count: poolTotal(cats), categories: poolCatList(cats), added: lines.length, category });
   }
   if (body.action === "clear") {
-    await putPool(env, session.username, []);
-    return json({ ok: true, count: 0 });
+    if (body.category) delete cats[category];
+    else for (const k of Object.keys(cats)) delete cats[k];
+    await putPoolCats(env, session.username, cats);
+    return json({ ok: true, count: poolTotal(cats), categories: poolCatList(cats) });
   }
   return json({ ok: false, error: "未知操作" }, 400);
 }
@@ -740,10 +770,9 @@ async function handleDraw(env, req) {
     if (count > participants.length) return json({ ok: false, error: `参与者只有 ${participants.length} 人，中奖人数不能超过这个数` }, 400);
     let poolPrizes = null;
     if (body.use_pool) {
-      const pool = await getPool(env, session.username);
-      if (pool.length < count) return json({ ok: false, error: `奖品池只有 ${pool.length} 份，不够 ${count} 位中奖人，先去面板补充奖品池` }, 400);
-      poolPrizes = pool.slice(0, count);
-      await putPool(env, session.username, pool.slice(count));
+      const taken = await takeFromPool(env, session.username, String(body.pool_category || "").trim(), count);
+      if (taken.error) return json({ ok: false, error: taken.error }, 400);
+      poolPrizes = taken.prizes;
       await warnPoolLow(env, session.username);
     }
     const record = await createDraw(env, {
@@ -1037,11 +1066,12 @@ async function handleAutoDrawCreate(env, req) {
     let prizeList = (Array.isArray(body.prizes) ? body.prizes : [])
       .slice(0, count).map((p) => String(p || "").trim());
     let fromPool = false;
+    let poolCategory = "";
     if (body.use_pool) {
-      const pool = await getPool(env, session.username);
-      if (pool.length < count) return json({ ok: false, error: `奖品池只有 ${pool.length} 份，不够 ${count} 位中奖人，先去面板补充奖品池` }, 400);
-      prizeList = pool.slice(0, count);
-      await putPool(env, session.username, pool.slice(count));
+      const taken = await takeFromPool(env, session.username, String(body.pool_category || "").trim(), count);
+      if (taken.error) return json({ ok: false, error: taken.error }, 400);
+      prizeList = taken.prizes;
+      poolCategory = taken.category;
       await warnPoolLow(env, session.username);
       fromPool = true;
     }
@@ -1059,7 +1089,7 @@ async function handleAutoDrawCreate(env, req) {
       current: participants.length,
       prizes_enc: prizeList.some(Boolean)
         ? await encryptText(env.SESSION_SECRET, JSON.stringify(prizeList)) : "",
-      from_pool: fromPool,
+      from_pool: fromPool, pool_category: poolCategory,
       seed_enc: await encryptText(env.SESSION_SECRET, seed),
       seed_commitment: await sha256Hex(seed),
       created_at: new Date().toISOString(),
@@ -1133,8 +1163,10 @@ async function handleAutoDrawCancel(env, req) {
     try {
       const back = JSON.parse(await decryptText(env.SESSION_SECRET, auto.prizes_enc)).filter(Boolean);
       if (back.length) {
-        const pool = await getPool(env, session.username);
-        await putPool(env, session.username, [...back, ...pool]);
+        const cats = await getPoolCats(env, session.username);
+        const cat = auto.pool_category || "默认库存";
+        cats[cat] = [...back, ...(cats[cat] || [])];
+        await putPoolCats(env, session.username, cats);
       }
     } catch {}
   }
@@ -1785,7 +1817,9 @@ ${banner}
       <label><input type="checkbox" id="excludeOp" checked> 排除楼主</label>
     </div>
     <div class="checks">
-      <label><input type="checkbox" id="usePool"> 从奖品池自动发奖</label> <a href="/panel#pool" style="font-size:14px">去补充库存 →</a>
+      <label><input type="checkbox" id="usePool"> 从奖品池自动发奖</label>
+      <select id="poolCategorySel" style="width:auto;display:inline-block;padding:6px 10px;font-size:14px"><option value="">默认库存</option></select>
+      <a href="/panel#pool" style="font-size:14px">去补充库存 →</a>
     </div>
     <div class="checks">
       <label><input type="checkbox" id="autoDraw"> 自动开奖（满人数或到时间自动抽）</label>
@@ -1951,7 +1985,7 @@ function opts(){return{topic:$('topic').value.trim(),count:parseInt($('count').v
   min_account_days:parseInt($('minAccountDays').value)||0,exclude_edited:$('excludeEdited').checked,
   prize_desc:$('prizeDesc').value.trim(),
   backup_count:parseInt($('backupCount').value)||0,backup_mode:$('backupMode').value,
-  weighted:$('weighted').checked,exclude_recent:parseInt($('excludeRecent').value)||0,use_pool:$('usePool').checked};}
+  weighted:$('weighted').checked,exclude_recent:parseInt($('excludeRecent').value)||0,use_pool:$('usePool').checked,pool_category:document.getElementById('poolCategorySel')?.value||''};}
 function fmtTime(s){return new Date(s).toLocaleString('zh-CN',{hour12:false});}
 function collectTiers(){
   if(!$('useTiers').checked)return null;
@@ -2006,6 +2040,12 @@ async function loadSettings(){
   if(!d.ok)return;
   const s=d.settings||{};
   window._settings=s;
+  try{
+    const pd=await (await fetch('/api/pool')).json();
+    if(pd.ok&&pd.categories&&pd.categories.length){
+      $('poolCategorySel').innerHTML=pd.categories.map(c=>'<option value="'+escapeHtml(c.name)+'">'+escapeHtml(c.name)+'（'+c.count+' 份）</option>').join('');
+    }
+  }catch(e){}
   if(s.count)$('count').value=s.count;
   if(s.keyword)$('keyword').value=s.keyword;
   if(s.exclude)$('exclude').value=s.exclude;
@@ -3056,7 +3096,7 @@ async function queryTopic(){
 </script>`);
 }
 
-function panelPage(session, { draws, won, autos, stats, settings, poolCount, records }) {
+function panelPage(session, { draws, won, autos, stats, settings, poolCount, poolCats = [], records }) {
   const me = session.username.toLowerCase();
   const myParticipated = (records || []).filter((r) =>
     (r.participants || []).some((x) => x.username.toLowerCase() === me)).length;
@@ -3120,10 +3160,14 @@ ${navHtml("panel", userNav(session))}
     ${drawRows}
   </div>
   <div class="card" id="pool"><b>奖品池</b>
-    <p class="muted">预存奖品（CDK、兑换码等，一行一份，加密存储）。开奖时勾选「从奖品池自动发奖」，系统按顺序自动发放。当前池里有 <b id="poolCount" style="color:#c9a86a">${poolCount || 0}</b> 份。</p>
+    <p class="muted">按奖品分类单独库存（CDK、兑换码等，一行一份，加密存储）。开奖时勾选「从奖品池自动发奖」并选分类，系统从该分类按顺序发放。当前共 <b id="poolCount" style="color:#c9a86a">${poolCount || 0}</b> 份。</p>
+    <div id="poolCats">${poolCats.length ? poolCats.map((c) => `<div class="winner"><span class="floor">${c.count}</span>${esc(c.name)} <span class="muted">份</span></div>`).join("") : `<p class="muted">暂无库存，先在下面添加。</p>`}</div>
+    <label>奖品分类（选已有或输入新分类名，如：月卡 CDK、兑换码）</label>
+    <input type="text" id="poolCategory" list="poolCatNames" placeholder="默认库存" value="${poolCats[0] ? esc(poolCats[0].name) : "默认库存"}">
+    <datalist id="poolCatNames">${poolCats.map((c) => `<option value="${esc(c.name)}">`).join("")}</datalist>
     <textarea id="poolText" style="min-height:80px" placeholder="一行一份奖品，粘贴进来点添加"></textarea>
-    <button class="btn ghost" id="poolAddBtn">添加到奖品池</button>
-    <button class="btn ghost" id="poolClearBtn">清空奖品池</button>
+    <button class="btn ghost" id="poolAddBtn">添加到该分类</button>
+    <button class="btn ghost" id="poolClearBtn">清空该分类</button>
     <label>库存预警数量（低于这个数时面板提示并 Webhook 通知，0 为不预警）</label>
     <input type="number" id="poolWarn" min="0" value="${settings.pool_warn || 0}">
     ${settings.pool_warn && poolCount < settings.pool_warn ? `<p class="err">库存不足：池里只剩 ${poolCount} 份，低于预警线 ${settings.pool_warn} 份，快补充。</p>` : ""}
@@ -3185,17 +3229,27 @@ window.copyBadge=(topicId,el)=>{
   el.textContent='已复制，贴到帖子里';
   setTimeout(()=>el.textContent='复制进度图',2000);
 };
+function renderPoolCats(cats){
+  $('poolCats').innerHTML=cats&&cats.length
+    ?cats.map(c=>'<div class="winner"><span class="floor">'+c.count+'</span>'+escapeHtml(c.name)+' <span class="muted">份</span></div>').join('')
+    :'<p class="muted">暂无库存，先在下面添加。</p>';
+  $('poolCatNames').innerHTML=(cats||[]).map(c=>'<option value="'+escapeHtml(c.name)+'">').join('');
+}
 $('poolAddBtn').onclick=async()=>{
   const text=$('poolText').value.trim();
+  const category=$('poolCategory').value.trim()||'默认库存';
   if(!text){$('poolMsg').textContent='先填奖品，一行一份';return;}
-  const d=await (await fetch('/api/pool',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({action:'add',text})})).json();
-  if(d.ok){$('poolCount').textContent=d.count;$('poolText').value='';$('poolMsg').innerHTML='<span class="ok">已添加 '+d.added+' 份，池里共 '+d.count+' 份。</span>';}
+  const d=await (await fetch('/api/pool',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({action:'add',text,category})})).json();
+  if(d.ok){$('poolCount').textContent=d.count;renderPoolCats(d.categories);$('poolText').value='';
+    $('poolMsg').innerHTML='<span class="ok">已添加 '+d.added+' 份到「'+escapeHtml(category)+'」，共 '+d.count+' 份。</span>';}
   else $('poolMsg').innerHTML='<span class="err">'+escapeHtml(d.error||'添加失败')+'</span>';
 };
 $('poolClearBtn').onclick=async()=>{
-  if(!confirm('确认清空奖品池？里面的奖品会全部删除。'))return;
-  const d=await (await fetch('/api/pool',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({action:'clear'})})).json();
-  if(d.ok){$('poolCount').textContent=0;$('poolMsg').innerHTML='<span class="ok">奖品池已清空。</span>';}
+  const category=$('poolCategory').value.trim()||'默认库存';
+  if(!confirm('确认清空「'+category+'」分类？里面的奖品会全部删除，其它分类不受影响。'))return;
+  const d=await (await fetch('/api/pool',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({action:'clear',category})})).json();
+  if(d.ok){$('poolCount').textContent=d.count;renderPoolCats(d.categories);
+    $('poolMsg').innerHTML='<span class="ok">「'+escapeHtml(category)+'」已清空。</span>';}
 };
 $('drawSearch').addEventListener('input',function(){
   const q=this.value.trim().toLowerCase();
@@ -3645,9 +3699,10 @@ export default {
         autos.sort((a, b) => b.created_at.localeCompare(a.created_at));
         const stats = await getUserStats(env, session.username);
         const settings = await getSettings(env, session.username);
-        const poolCount = (await getPool(env, session.username)).length;
+        const poolCats = await getPoolCats(env, session.username);
+        const poolCount = poolTotal(poolCats);
         const records = await listDrawRecords(env, 100);
-        return html(panelPage(session, { draws, won, autos, stats, settings, poolCount, records }));
+        return html(panelPage(session, { draws, won, autos, stats, settings, poolCount, poolCats: poolCatList(poolCats), records }));
       }
       if (path === "/me") {
         const session = await getSession(env, req);
