@@ -3400,6 +3400,9 @@ ${navHtml("stats")}
   <div class="card"><b>欧皇榜（中奖次数）</b>
   ${lucky.length ? lucky.map(([u, c, parts, rate], i) => `<div class="winner"><span class="floor">${i + 1}</span>@${esc(u)} <span class="muted">中奖 ${c} 次 · 参与 ${parts} 次 · 中奖率 ${rate}%</span></div>`).join("") : `<p class="muted">暂无数据</p>`}
   </div>
+  <div class="card"><b>最近开奖</b>
+  ${records.slice(0, 5).length ? records.slice(0, 5).map((r) => `<div class="winner"><a href="/r/${r.id}">${esc(r.topic_title)}</a> <span class="muted">@${esc(r.drawn_by)} 开奖 · ${r.participants_count} 人参与 · 中奖 ${r.winners.map((w) => "@" + esc(w.username)).join(" ")}</span></div>`).join("") : `<p class="muted">暂无开奖记录</p>`}
+  </div>
 </div>
 <div class="col">
   <div class="card"><b>开奖大户榜（开启抽奖次数）</b>${rankRows(top(hostCount), "次")}</div>
