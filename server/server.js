@@ -330,6 +330,31 @@ async function collectParticipants(topic, opts) {
   return { op, participants: list };
 }
 
+// 公开参与页和登录自查共用短时快照；合并并发请求，避免每次访问都全量翻页。
+// 开奖仍直接 collectParticipants，不能使用可能过期的快照。
+const joinParticipantCache = new Map();
+async function getJoinParticipants(row, cfg) {
+  const key = sha256(JSON.stringify([row.topic_id, row.host, row.config, row.seed_commitment]));
+  const now = Date.now();
+  for (const [k, entry] of joinParticipantCache) {
+    if (entry.expiresAt <= now) joinParticipantCache.delete(k);
+  }
+  const cached = joinParticipantCache.get(key);
+  if (cached) return cached.promise;
+  if (joinParticipantCache.size >= 100) throw new Error("名单查询繁忙，请稍后重试");
+  const entry = { expiresAt: Infinity, promise: null };
+  entry.promise = (async () => {
+    try {
+      const topic = await fetchTopic(row.topic_id);
+      return (await collectParticipants(topic, cfg.opts)).participants;
+    } finally {
+      entry.expiresAt = Date.now() + 30000;
+    }
+  })();
+  joinParticipantCache.set(key, entry);
+  return entry.promise;
+}
+
 // ---------- 奖品池 ----------
 function poolStock(host) {
   return db.prepare("SELECT category,COUNT(*) n FROM prize_pool WHERE host=? AND status='available' GROUP BY category")
@@ -1008,14 +1033,14 @@ const server = createServer(async (req, res) => {
       const topicId = parseTopicId(body.topic);
       if (!topicId) return json(res, { ok: false, error: "帖子链接或 ID 不对" }, 400);
       const topic = await fetchTopic(topicId);
+      const op = topic.details?.created_by?.username || topic.post_stream?.posts?.[0]?.username;
+      if (!op || String(op).toLowerCase() !== session.username.toLowerCase())
+        return json(res, { ok: false, error: "只有帖子作者本人能开奖" }, 403);
       const opts = normalizeOpts(body);
       const settings = getSettings(session.username);
       if (Array.isArray(settings.blacklist)) opts.exclude = [...new Set([...opts.exclude, ...settings.blacklist])];
       const collected = await collectParticipants(topic, opts);
-      const op = collected.op;
       const participants = filterExtra(collected.participants, session.username, opts);
-      if (String(op).toLowerCase() !== session.username.toLowerCase())
-        return json(res, { ok: false, error: "只有帖子作者本人能开奖" }, 403);
       if (!participants.length) return json(res, { ok: false, error: "没有有效参与者" }, 400);
       const tiers = normalizeTiers(body.tiers);
       const record = await createDraw({
@@ -1271,8 +1296,7 @@ const server = createServer(async (req, res) => {
       const cfg = JSON.parse(row.config);
       let participants = [], err = "";
       try {
-        const topic = await fetchTopic(topicId);
-        participants = (await collectParticipants(topic, cfg.opts)).participants;
+        participants = await getJoinParticipants(row, cfg);
         db.prepare("UPDATE auto_draws SET current=? WHERE topic_id=?").run(participants.length, topicId);
       } catch (e) { err = e.message; }
       const totalCount = cfg.tiers ? cfg.tiers.reduce((s, t) => s + t.count, 0) : cfg.count;
@@ -1885,14 +1909,14 @@ const server = createServer(async (req, res) => {
       return json(res, { ok: true, items: rows.map((r) => r.prize_desc) });
     }
     if (path.startsWith("/api/join-status/")) {
+      if (!session) return json(res, { ok: false, error: "请先登录" }, 401);
       const topicId = clampInt(path.slice(17), 1, 100000000);
       const row = db.prepare("SELECT * FROM auto_draws WHERE topic_id=?").get(topicId);
       const drawn = db.prepare("SELECT id FROM draws WHERE topic_id=?").get(topicId);
       if (drawn) return json(res, { ok: true, drawn: true, draw_id: drawn.id, participants: [] });
       if (!row) return json(res, { ok: false, error: "这个帖子没有待开奖" }, 404);
       const cfg = JSON.parse(row.config);
-      const topic = await fetchTopic(topicId);
-      const participants = filterExtra((await collectParticipants(topic, cfg.opts)).participants, row.host, cfg.opts);
+      const participants = filterExtra(await getJoinParticipants(row, cfg), row.host, cfg.opts);
       const totalCount = cfg.tiers ? cfg.tiers.reduce((n, t) => n + t.count, 0) : cfg.count;
       return json(res, { ok: true, current: participants.length, threshold: cfg.threshold || null,
         deadline: cfg.deadline || null,
@@ -1900,8 +1924,11 @@ const server = createServer(async (req, res) => {
         participants: participants.map((x) => ({ floor: x.floor, username: x.username })) });
     }
     if (path === "/api/export/winners" || path === "/api/export/participants") {
+      if (!session) return json(res, { ok: false, error: "请先登录" }, 401);
       const r = getDraw(String(url.searchParams.get("id") || ""));
       if (!r) return json(res, { ok: false, error: "开奖记录不存在" }, 404);
+      if (r.host.toLowerCase() !== session.username.toLowerCase())
+        return json(res, { ok: false, error: "只有楼主能导出名单" }, 403);
       if (path.endsWith("winners"))
         return sendCsv(res, "winners-" + r.id + ".csv",
           [["楼层", "用户名", "档位", "已领取", "已确认收到"],
@@ -1911,7 +1938,9 @@ const server = createServer(async (req, res) => {
          ...r.participants.map((x) => [x.floor, x.username, x.likes || 0, x.excerpt || ""])]);
     }
     if (path === "/api/export/site") {
-      const rows = db.prepare("SELECT id,topic_title,host,participant_count,count,prize_desc,created_at FROM draws ORDER BY created_at DESC LIMIT 500").all();
+      if (!session) return json(res, { ok: false, error: "请先登录" }, 401);
+      const rows = db.prepare("SELECT id,topic_title,host,participant_count,count,prize_desc,created_at FROM draws WHERE lower(host)=lower(?) ORDER BY created_at DESC LIMIT 500")
+        .all(session.username);
       return sendCsv(res, "lottery-site.csv",
         [["开奖ID", "帖子", "楼主", "参与人数", "中奖人数", "奖品", "开奖时间"],
          ...rows.map((r) => [r.id, r.topic_title, r.host, r.participant_count, r.count, r.prize_desc || "", r.created_at])]);
