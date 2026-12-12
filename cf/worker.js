@@ -318,7 +318,7 @@ function buildParticipants(posts, op, opts) {
 }
 // 注册天数门槛（防小号）：查论坛用户资料的注册时间，KV 缓存 7 天。
 // 查不到的保留（不误杀），单次最多查 45 个新用户，避免超子请求上限。
-async function filterByAccountAge(env, participants, minDays) {
+async function filterByAccountAge(env, participants, minDays, strict) {
   if (!minDays || !participants.length) return participants;
   const cutoff = Date.now() - minDays * 86400000;
   const out = [];
@@ -344,17 +344,26 @@ async function filterByAccountAge(env, participants, minDays) {
       } catch {}
     }
     if (created && Date.parse(created) > cutoff) continue;
+    if (!created && strict) continue;
     out.push(p);
   }
   return out;
 }
 async function buildParticipantsAsync(env, posts, op, opts) {
   const list = buildParticipants(posts, op, opts);
-  return filterByAccountAge(env, list, opts.minAccountDays || 0);
+  return filterByAccountAge(env, list, opts.minAccountDays || 0, !!opts.strictAge);
 }
 // drand 公共随机信标（League of Entropy，Cloudflare 等机构共同维护）：
 // 开奖时取最新一轮随机数与种子混合。信标值开奖前全世界都不知道，
 // 楼主没法刷种子；轮次和随机数公布在结果页，任何人可去 drand 核对。
+async function fetchDrandRound(round) {
+  try {
+    const r = await fetch("https://api.drand.sh/public/" + round);
+    if (!r.ok) return null;
+    const d = await r.json();
+    return d.round && d.randomness ? { round: d.round, randomness: d.randomness } : null;
+  } catch { return null; }
+}
 async function fetchDrand() {
   try {
     const ctrl = new AbortController();
@@ -657,6 +666,7 @@ function normalizeOpts(body) {
     maxFloor: Math.max(0, Math.min(100000, parseInt(body.max_floor, 10) || 0)),
     minTrust: Math.max(0, Math.min(4, parseInt(body.min_trust, 10) || 0)),
     minAccountDays: Math.max(0, Math.min(3650, parseInt(body.min_account_days, 10) || 0)),
+    strictAge: !!body.strict_age,
     excludeEdited: !!body.exclude_edited,
     weighted: !!body.weighted,
     tailDigit: body.tail_digit === undefined || body.tail_digit === null || body.tail_digit === ""
@@ -906,7 +916,9 @@ async function createDraw(env, { topicId, topic, op, drawnBy, count, participant
 async function createDrawInner(env, { topicId, topic, op, drawnBy, count, participants, opts, extra, seed, seedCommitment, tiers, claimDays, unclaimedLimit, prizeDesc, backupCount, backupMode }) {
   const useSeed = seed || newSeed();
   // drand 信标随机数与种子混合出实际洗牌种子；取不到信标就用原种子
-  const drand = await fetchDrand();
+  let drand = null;
+  if (opts.drand_target_round) drand = await fetchDrandRound(opts.drand_target_round);
+  if (!drand) drand = await fetchDrand();
   const effectiveSeed = drand ? await sha256Hex(useSeed + ":" + drand.randomness) : useSeed;
   const participantsHash = await sha256Hex(participants.map((x) => x.floor + "@" + x.username).join(","));
   const rulesHash = await sha256Hex(JSON.stringify({ keyword: opts.keyword || "", count, tiers: opts.tiers || null, weighted: !!opts.weighted, backup_count: opts.backup_count || 0 }));
@@ -1424,6 +1436,7 @@ async function handleAutoDrawCreate(env, req) {
       from_pool: fromPool, pool_category: poolCategory,
       seed_enc: await encryptText(env.SESSION_SECRET, seed),
       seed_commitment: await sha256Hex(seed),
+      drand_target_round: await (async () => { const d = await fetchDrand(); return d ? d.round + 100 : null; })(),
       created_at: new Date().toISOString(),
       last_checked_at: new Date().toISOString(),
     };
@@ -1595,7 +1608,7 @@ async function maybeAutoDraw(env, auto) {
   }
   const record = await createDraw(env, {
     topicId: auto.topic_id, topic, op, drawnBy: auto.created_by,
-    count: auto.count, participants: pool, opts: auto.opts,
+    count: auto.count, participants: pool, opts: { ...auto.opts, drand_target_round: auto.drand_target_round || null },
     extra: { auto: true, threshold: auto.threshold, mode: auto.mode || "count", draw_at: auto.draw_at || null, from_pool: !!auto.from_pool, pool_category: auto.pool_category || "" },
     seed, seedCommitment: auto.seed_commitment || null,
     tiers: auto.tiers || null,
@@ -2315,7 +2328,8 @@ document.getElementById('prizeDesc').addEventListener('change',async function(){
     </div>
     <div class="checks">
       <label style="white-space:nowrap"><input type="checkbox" id="weighted"> 按点赞权重抽奖</label>
-      <label style="white-space:nowrap"><input type="checkbox" id="excludeEdited"> 排除编辑过的回复</label>
+        <label style="white-space:nowrap"><input type="checkbox" id="excludeEdited"> 排除编辑过的回复</label>
+        <label style="white-space:nowrap"><input type="checkbox" id="strictAge"> 注册天数严格模式（查不到注册时间的暂不纳入）</label>
     </div>
     <label>尾数玩法（选填，填 0-9：楼层尾号命中的优先中奖，留空为随机抽）</label>
     <input type="number" id="tailDigit" min="0" max="9" placeholder="留空为随机抽">
@@ -2445,7 +2459,7 @@ const $=id=>document.getElementById(id);
 let me=null;
 function opts(){return{topic:$('topic').value.trim(),count:parseInt($('count').value)||1,keyword:$('keyword').value.trim(),exclude:$('exclude').value.trim(),excludeOp:$('excludeOp').checked,
   min_len:parseInt($('minLen').value)||0,min_trust:parseInt($('minTrust').value)||0,max_floor:parseInt($('maxFloor').value)||0,
-  min_account_days:parseInt($('minAccountDays').value)||0,exclude_edited:$('excludeEdited').checked,
+  min_account_days:parseInt($('minAccountDays').value)||0,exclude_edited:$('excludeEdited').checked,strict_age:document.getElementById('strictAge')?document.getElementById('strictAge').checked:false,
   prize_desc:$('prizeDesc').value.trim(),
   backup_count:parseInt($('backupCount').value)||0,backup_mode:$('backupMode').value,
   weighted:$('weighted').checked,team:$('teamMode').checked,lucky:$('luckyMode').checked,predict:$('predictMode').checked,step_at:parseInt($('stepAt').value)||0,step_add:parseInt($('stepAdd').value)||0,tail_digit:$('tailDigit').value===''?null:parseInt($('tailDigit').value),exclude_recent:parseInt($('excludeRecent').value)||0,use_pool:$('usePool').checked,pool_category:document.getElementById('poolCategorySel')?.value||''};}
@@ -2534,7 +2548,7 @@ function currentTemplateData(){
     unclaimed_limit:parseInt($('unclaimedLimit').value)||0,
     min_len:parseInt($('minLen').value)||0,min_trust:parseInt($('minTrust').value)||0,
     max_floor:parseInt($('maxFloor').value)||0,weighted:$('weighted').checked,
-    min_account_days:parseInt($('minAccountDays').value)||0,exclude_edited:$('excludeEdited').checked,
+    min_account_days:parseInt($('minAccountDays').value)||0,exclude_edited:$('excludeEdited').checked,strict_age:document.getElementById('strictAge')?document.getElementById('strictAge').checked:false,
     prize_desc:$('prizeDesc').value.trim(),
     backup_count:parseInt($('backupCount').value)||0,backup_mode:$('backupMode').value,
     exclude_recent:parseInt($('excludeRecent').value)||0};
@@ -3155,6 +3169,12 @@ function copyReplyTemplate(btn){
 }
 </script>
 </div>
+<div class="card"><b>公平验证清单</b>
+<p>${r.participants_hash ? "✅" : "—"} 参与名单哈希已公布（名单改动哈希即变）</p>
+<p>${r.seed_commitment ? "✅" : "—"} 随机种子承诺（开奖前公布哈希）</p>
+<p>${r.drand_ok ? "✅" : "⚠️"} drand 公共随机信标${r.drand_ok ? "（第 " + r.drand_round + " 轮，可去官网核对）" : "（本次不可用，纯种子开奖）"}</p>
+<p>✅ 开奖算法 v1（种子经 SHA-256 展开洗牌，可独立复算）</p>
+<p class="muted">普通用户看这四项全绿即可放心；想自己算的点下面重算按钮或去 /verify。</p></div>
 <div class="card"><b>中奖头像墙</b><div class="avatarWall">${r.winners.filter((w) => w.avatar).map((w) => `<a href="/u/${encodeURIComponent(w.username)}"><img src="${esc(w.avatar)}" title="#${w.floor} @${esc(w.username)}" alt="@${esc(w.username)}" style="width:56px;height:56px"></a>`).join("")}</div>
 ${(r.predict_hits || []).length ? `<p>预测命中：${r.predict_hits.map((x) => `@${esc(x.username)}（#${x.floor} 楼）`).join("、")}</p>` : ""}
 <p class="muted">短链：<a href="/s/${r.id}">${esc(SITE.replace("https://", ""))}/s/${r.id}</a>
