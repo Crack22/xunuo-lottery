@@ -596,6 +596,18 @@ async function putPool(env, username, pool) {
   await env.LOTTERY_KV.put("pool:" + username.toLowerCase(),
     await encryptText(env.SESSION_SECRET, JSON.stringify(pool)));
 }
+async function warnPoolLow(env, username) {
+  try {
+    const settings = await getSettings(env, username);
+    if (!settings.pool_warn) return;
+    const pool = await getPool(env, username);
+    if (pool.length < settings.pool_warn) {
+      await notifyWebhook(env, username, "pool_low",
+        `奖品池库存不足：只剩 ${pool.length} 份，低于预警线 ${settings.pool_warn} 份，去面板补充：${SITE}/panel#pool`,
+        { pool_count: pool.length });
+    }
+  } catch {}
+}
 async function handlePool(env, req) {
   const session = await getSession(env, req);
   if (!session) return json({ ok: false, error: "请先登录" }, 401);
@@ -647,6 +659,7 @@ async function handleDraw(env, req) {
       if (pool.length < count) return json({ ok: false, error: `奖品池只有 ${pool.length} 份，不够 ${count} 位中奖人，先去面板补充奖品池` }, 400);
       poolPrizes = pool.slice(0, count);
       await putPool(env, session.username, pool.slice(count));
+      await warnPoolLow(env, session.username);
     }
     const record = await createDraw(env, {
       topicId, topic, op, drawnBy: session.username, count, participants, opts, tiers,
@@ -944,6 +957,7 @@ async function handleAutoDrawCreate(env, req) {
       if (pool.length < count) return json({ ok: false, error: `奖品池只有 ${pool.length} 份，不够 ${count} 位中奖人，先去面板补充奖品池` }, 400);
       prizeList = pool.slice(0, count);
       await putPool(env, session.username, pool.slice(count));
+      await warnPoolLow(env, session.username);
       fromPool = true;
     }
     const seed = newSeed();
@@ -1232,6 +1246,12 @@ async function handleSettings(env, req) {
     threshold: Math.max(2, Math.min(10000, parseInt(body.threshold, 10) || 10)),
     blacklist: String(body.blacklist || "").split(/[\s,，]+/).map((s) => s.trim()).filter(Boolean).slice(0, 200),
   };
+  if (body.pool_warn !== undefined) {
+    settings.pool_warn = Math.max(0, Math.min(10000, parseInt(body.pool_warn, 10) || 0));
+  } else {
+    const prevWarn = await getSettings(env, session.username);
+    if (prevWarn.pool_warn) settings.pool_warn = prevWarn.pool_warn;
+  }
   if (body.webhook !== undefined) {
     const hook = String(body.webhook || "").trim().slice(0, 500);
     settings.webhook = /^https:\/\/[^\s]+$/.test(hook) ? hook : "";
@@ -1461,9 +1481,24 @@ html.light .adv{border-color:#d8d2c4}
 html.light .avatarWall img{border-color:#d8d2c4}
 @media (max-width:700px){html.light .nav{background:rgba(255,255,255,.96);border-top-color:#e3ddd0}}
 `;
-function page(title, inner) {
+function page(title, inner, og) {
+  const ogTags = og ? `
+<meta property="og:type" content="website">
+<meta property="og:site_name" content="許諾抽奖">
+<meta property="og:title" content="${esc(og.title)}">
+<meta property="og:description" content="${esc(og.description)}">
+<meta property="og:image" content="${esc(og.image || SITE + "/icon.svg")}">
+<meta property="og:url" content="${esc(og.url || SITE + "/")}">
+<meta name="twitter:card" content="summary_large_image">
+<meta name="description" content="${esc(og.description)}">` : "";
   return `<!DOCTYPE html><html lang="zh-CN"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
-<title>${esc(title)} · 許諾抽奖</title><script>try{if(localStorage.getItem('lottery-theme')==='light')document.documentElement.classList.add('light')}catch(e){}</script><style>${CSS}</style></head><body><div class="wrap">${inner}</div>
+<title>${esc(title)} · 許諾抽奖</title>${ogTags}
+<link rel="manifest" href="/manifest.json">
+<link rel="icon" href="/icon.svg" type="image/svg+xml">
+<link rel="apple-touch-icon" href="/icon.svg">
+<meta name="theme-color" content="#0a0a0a">
+<meta name="apple-mobile-web-app-capable" content="yes">
+<meta name="apple-mobile-web-app-title" content="許諾抽奖"><script>try{if(localStorage.getItem('lottery-theme')==='light')document.documentElement.classList.add('light')}catch(e){}</script><style>${CSS}</style></head><body><div class="wrap">${inner}</div>
 <script>
 function toggleTheme(){
   var light=document.documentElement.classList.toggle('light');
@@ -1573,11 +1608,12 @@ function userNav(session) {
     ? `<span class="user">@${esc(session.username)}</span><a href="/logout">退出</a>`
     : `<a href="/login">论坛账号登录</a>`;
 }
-function homePage() {
+function homePage(banner = "") {
   return page("雪花论坛抽奖", `
 <h1>許諾<span class="gold">抽奖</span></h1>
 <div class="sub">Discourse 论坛帖子抽奖 · 随机抽取回复楼层中奖</div>
 ${navHtml("home", '<span id="me" style="display:contents"></span>')}
+${banner}
 <div id="loginBox" class="card" style="display:none">
   <p>用雪花论坛账号登录后，就能给自己发的帖子开奖。</p>
   <a class="btn" href="/login">使用论坛账号登录</a>
@@ -1608,7 +1644,7 @@ ${navHtml("home", '<span id="me" style="display:contents"></span>')}
       <label><input type="checkbox" id="excludeOp" checked> 排除楼主</label>
     </div>
     <div class="checks">
-      <label><input type="checkbox" id="usePool"> 从奖品池自动发奖（面板里补充奖品池）</label>
+      <label><input type="checkbox" id="usePool"> 从奖品池自动发奖</label> <a href="/panel#pool" style="font-size:14px">去补充库存 →</a>
     </div>
     <div class="checks">
       <label><input type="checkbox" id="autoDraw"> 自动开奖（满人数或到时间自动抽）</label>
@@ -1639,7 +1675,7 @@ ${navHtml("home", '<span id="me" style="display:contents"></span>')}
     </div>
     <label>提前填奖品（选填）</label>
     <div id="prizeInputs"></div>
-    <details class="adv"><summary>高级设置（门槛 / 排除 / 替补 / 领取期限）</summary>
+    <details class="adv" id="advBox"><summary>高级设置（门槛 / 排除 / 替补 / 领取期限）</summary>
     <label>排除用户名（选填）</label>
     <input type="text" id="exclude" placeholder="">
     <div class="row">
@@ -1720,6 +1756,7 @@ ${navHtml("home", '<span id="me" style="display:contents"></span>')}
       <button class="tabBtn" data-tab="settings">默认设置</button>
     </div>
     <div id="tab-auto"><div id="autoCard"><p class="muted">暂无待自动开奖。</p></div></div>
+    <div id="advSlot"></div>
     <div id="tab-history" style="display:none"><div id="historyCard"><p class="muted">暂无开奖记录。</p></div></div>
     <div id="tab-check" style="display:none">
       <label>帖子链接</label>
@@ -2174,6 +2211,18 @@ $('postTemplateBtn').onclick=()=>{
   $('postTemplateBox').style.display='block';
   $('postTemplateBox').scrollIntoView({behavior:'smooth',block:'nearest'});
 };
+// 电脑版把高级设置挪到右栏空白处，手机版留在表单里
+(function(){
+  const adv=document.getElementById('advBox');
+  const slot=document.getElementById('advSlot');
+  const anchor=document.getElementById('previewBtn');
+  function place(){
+    if(window.innerWidth>=1024){ if(adv.parentNode!==slot)slot.appendChild(adv); }
+    else if(adv.parentNode!==anchor.parentNode){ anchor.parentNode.insertBefore(adv,anchor); }
+  }
+  place();
+  window.addEventListener('resize',place);
+})();
 renderPrizes();
 loadMe();
 </script>`);
@@ -2229,12 +2278,20 @@ ${navHtml("")}
 <div class="cols">
 <div class="col">
 <div class="card">
-  <p class="muted">楼主 @${esc(r.op)} · 开奖人 @${esc(r.drawn_by)} · ${esc(fmtBJ(r.created_at))}（北京时间）</p>
+  <p class="muted">楼主 @${esc(r.op)} · 开奖人 <a href="/u/${encodeURIComponent(r.drawn_by)}">@${esc(r.drawn_by)}</a> · ${esc(fmtBJ(r.created_at))}（北京时间）</p>
   <p class="muted">参与 ${r.participants_count} 人，抽取 ${r.count} 人 · ${esc(optsText)}${deadlineText ? ` · ${deadlineText}` : ""}</p>
   ${r.prize_desc ? `<p>奖品：<span class="prizeDesc">${esc(r.prize_desc)}</span></p>` : ""}
   ${winners}
   <p><button class="btn ghost" style="width:auto" onclick="replayDraw()">回放开奖过程</button>
-  <button class="btn ghost" style="width:auto" onclick="navigator.clipboard.writeText('${r.winners.map((w) => "@" + esc(w.username)).join(" ")}');this.textContent='已复制 @中奖人'">复制 @中奖人</button></p>
+  <button class="btn ghost" style="width:auto" onclick="navigator.clipboard.writeText('${r.winners.map((w) => "@" + esc(w.username)).join(" ")}');this.textContent='已复制 @中奖人'">复制 @中奖人</button>
+  <button class="btn ghost" style="width:auto" onclick="copyReplyTemplate(this)">复制开奖回帖模板</button></p>
+<script>
+function copyReplyTemplate(btn){
+  const text=${JSON.stringify(r.winners.map((w) => "@" + w.username).join(" ") + " 恭喜中奖！\n\n" + announceText(r)).replace(/</g, "\u003c")};
+  navigator.clipboard.writeText(text);
+  btn.textContent='已复制回帖模板';
+}
+</script>
 </div>
 ${(r.backups || []).length || (r.winner_history || []).length ? `<div class="card"><b>替补名单与顺延记录</b>
 <p class="muted">替补顺序开奖时由随机洗牌定好。中奖人被作废（原因公开）或过期未领取时，替补按顺序顶上，奖品转给替补，领取期限重新计时。顺延方式：${r.backup_mode === "manual" ? "楼主手动确认" : "过期自动顺延"}。</p>
@@ -2295,6 +2352,24 @@ async function claimPrize(btn){
 </div>` : ""}
 </div>
 <div class="col">
+${(r.messages || []).length ? `<div class="card"><b>中奖晒奖留言</b>
+${(r.messages || []).map((m) => `<p>@${esc(m.username)}：${esc(m.text)} <span class="muted">${esc(fmtBJ(m.at))}</span></p>`).join("")}
+</div>` : ""}
+${viewer?.isWinner && viewer.prize ? `<div class="card"><b>晒奖留言</b>
+<p class="muted">领到奖品了？留一句话晒一晒，会公开显示在这个页面。</p>
+<input type="text" id="msgText" maxlength="100" placeholder="比如：已收到，感谢楼主！">
+<button class="btn ghost" onclick="postMessage(this)">发布留言</button>
+<p id="msgResult" class="muted"></p>
+<script>
+async function postMessage(btn){
+  const text=document.getElementById('msgText').value.trim();
+  if(!text)return;
+  const d=await (await fetch('/api/message',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({draw_id:'${r.id}',text})})).json();
+  if(d.ok)location.reload();
+  else document.getElementById('msgResult').innerHTML='<span class="err">'+d.error+'</span>';
+}
+</script>
+</div>` : ""}
 <div class="card"><b>公布名单</b>
 <p class="muted">把这段复制贴回论坛抽奖帖公示，中奖人登录抽奖站即可自助领取奖品。</p>
 <textarea id="announceText" readonly style="min-height:200px">${esc(announceText(r))}</textarea>
@@ -2477,7 +2552,12 @@ async function verifyDraw(btn){
 </div>
 <div class="card"><b>参与名单（${r.participants_count} 人）</b>
 <table><tr><th>楼层</th><th>用户</th><th>回复</th></tr>${participants}</table>
-<p class="muted">名单指纹：${esc(r.list_hash)}</p></div>`);
+<p class="muted">名单指纹：${esc(r.list_hash)}</p></div>`, {
+    title: `抽奖结果：${r.topic_title} · 許諾抽奖`,
+    description: `${r.prize_desc ? `奖品：${r.prize_desc}。` : ""}参与 ${r.participants_count} 人，中奖：${r.winners.map((w) => "@" + w.username).join(" ")}`,
+    image: SITE + "/badge/" + r.topic_id + ".svg",
+    url: SITE + "/r/" + r.id,
+  });
 }
 
 async function listDraws(env, limit = 50) {
@@ -2678,7 +2758,15 @@ setInterval(refreshJoin,30000);
 </script>`));
 }
 
-function joinPage({ autos, total }) {
+function joinPage({ autos, total }, sort = "remain") {
+  if (sort === "time") {
+    autos = [...autos].sort((a, b) => {
+      if (a.draw_at && b.draw_at) return a.draw_at.localeCompare(b.draw_at);
+      if (a.draw_at) return -1;
+      if (b.draw_at) return 1;
+      return (a.threshold ?? 1e9) - (b.threshold ?? 1e9);
+    });
+  }
   const rows = autos.length ? autos.map((a) => {
     const tierText = a.tiers?.length
       ? a.tiers.map((t) => `${esc(t.name)} ${t.count} 人`).join(" · ")
@@ -2710,6 +2798,7 @@ function joinPage({ autos, total }) {
 <h1>可参与的<span class="gold">抽奖</span></h1>
 <div class="sub">正在进行、还没满人的抽奖</div>
 ${navHtml("join")}
+<p class="muted">排序：<a href="/join"${sort === "remain" ? ' style="color:#c9a86a;font-weight:700"' : ""}>快满的在前</a> / <a href="/join?sort=time"${sort === "time" ? ' style="color:#c9a86a;font-weight:700"' : ""}>开奖时间在前</a></p>
 <p class="muted">点标题去论坛原帖回复即可参与（每人只算一次${autos.some((a) => a.keyword) ? "，标了关键词的帖子回复要包含关键词才有效" : ""}）。满人后系统自动开奖，一般几分钟内，最多 2 小时。${total > autos.length ? `共 ${total} 个正在进行，只显示最近设置的 ${autos.length} 个。` : ""}</p>
 <div class="cardGrid">${rows}</div>
 <script>
@@ -2723,8 +2812,9 @@ setInterval(function(){
 }
 function listPage(draws) {
   const rows = draws.length ? draws.map((r) => `
-<div class="card drawCard" data-title="${esc(r.topic_title.toLowerCase())}">
+<div class="card drawCard" data-search="${esc((r.topic_title + " " + r.op + " " + (r.prize_desc || "") + " " + r.winners.map((w) => w.username).join(" ")).toLowerCase())}">
   <div><a href="/r/${r.id}"><b>${esc(r.topic_title)}</b></a></div>
+  ${r.prize_desc ? `<p>奖品：<span class="prizeDesc">${esc(r.prize_desc)}</span></p>` : ""}
   <p class="muted">楼主 @${esc(r.op)} · ${esc(new Date(r.created_at).toLocaleString("zh-CN", { timeZone: "Asia/Shanghai", hour12: false }))} · 参与 ${r.participants_count} 人 · 中奖 ${r.count} 人</p>
   <div>${r.winners.map((w) => `<span style="margin-right:14px"><span style="color:#c9a86a;font-weight:700">#${w.floor}</span> @${esc(w.username)}</span>`).join("")}</div>
   <p class="muted"><a href="${esc(r.topic_url)}" target="_blank">论坛原帖</a> · <a href="/r/${r.id}">开奖结果</a></p>
@@ -2739,8 +2829,18 @@ ${navHtml("list")}
   <button class="btn" onclick="queryTopic()">查询</button>
   <div id="qResult"></div>
 </div>
+<div class="card">
+  <label>筛选开奖记录（标题 / 楼主 / 奖品 / 中奖人）</label>
+  <input type="text" id="filterQ" placeholder="输入关键词即时筛选">
+</div>
 <div class="cardGrid">${rows}</div>
 <script>
+document.getElementById('filterQ').addEventListener('input',function(){
+  const q=this.value.trim().toLowerCase();
+  document.querySelectorAll('.drawCard').forEach(function(card){
+    card.style.display=(!q||card.dataset.search.includes(q))?'':'none';
+  });
+});
 async function queryTopic(){
   const q=document.getElementById('q').value.trim();
   const box=document.getElementById('qResult');
@@ -2834,11 +2934,14 @@ ${navHtml("panel", userNav(session))}
     <button class="btn ghost" id="checkBtn">查询</button>
     <p id="checkMsg" class="muted"></p>
   </div>
-  <div class="card"><b>奖品池</b>
+  <div class="card" id="pool"><b>奖品池</b>
     <p class="muted">预存奖品（CDK、兑换码等，一行一份，加密存储）。开奖时勾选「从奖品池自动发奖」，系统按顺序自动发放。当前池里有 <b id="poolCount" style="color:#c9a86a">${poolCount || 0}</b> 份。</p>
     <textarea id="poolText" style="min-height:80px" placeholder="一行一份奖品，粘贴进来点添加"></textarea>
     <button class="btn ghost" id="poolAddBtn">添加到奖品池</button>
     <button class="btn ghost" id="poolClearBtn">清空奖品池</button>
+    <label>库存预警数量（低于这个数时面板提示并 Webhook 通知，0 为不预警）</label>
+    <input type="number" id="poolWarn" min="0" value="${settings.pool_warn || 0}">
+    ${settings.pool_warn && poolCount < settings.pool_warn ? `<p class="err">库存不足：池里只剩 ${poolCount} 份，低于预警线 ${settings.pool_warn} 份，快补充。</p>` : ""}
     <p id="poolMsg" class="muted"></p>
   </div>
   <div class="card"><b>我的默认设置</b>
@@ -2885,7 +2988,7 @@ $('drawSearch').addEventListener('input',function(){
 $('saveBlacklistBtn').onclick=async()=>{
   const cur=await (await fetch('/api/settings')).json();
   const s=cur.ok?cur.settings:{};
-  const body={count:s.count||1,keyword:s.keyword||'',exclude:s.exclude||'',threshold:s.threshold||10,blacklist:$('blacklist').value.trim(),webhook:$('webhook').value.trim()};
+  const body={count:s.count||1,keyword:s.keyword||'',exclude:s.exclude||'',threshold:s.threshold||10,blacklist:$('blacklist').value.trim(),webhook:$('webhook').value.trim(),pool_warn:parseInt(document.getElementById('poolWarn')?.value)||0};
   const d=await (await fetch('/api/settings',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify(body)})).json();
   $('settingsMsg').innerHTML=d.ok?'<span class="ok">已保存，黑名单和 Webhook 立即生效。</span>':'<span class="err">'+escapeHtml(d.error||'保存失败')+'</span>';
 };
@@ -2994,6 +3097,59 @@ document.getElementById('titleSearch').addEventListener('input',function(){
 </script>`);
 }
 
+async function handleMessage(env, req) {
+  const session = await getSession(env, req);
+  if (!session) return json({ ok: false, error: "请先登录" }, 401);
+  const body = await req.json().catch(() => ({}));
+  const id = String(body.draw_id || "").replace(/[^a-zA-Z0-9]/g, "");
+  const text = String(body.text || "").trim().slice(0, 100);
+  if (!text) return json({ ok: false, error: "留言不能为空" }, 400);
+  const raw = await env.LOTTERY_KV.get("draw:" + id);
+  if (!raw) return json({ ok: false, error: "开奖记录不存在" }, 404);
+  const record = JSON.parse(raw);
+  const winner = record.winners.find((w) => w.username.toLowerCase() === session.username.toLowerCase());
+  if (!winner || !record.claimed?.[winner.username]) {
+    return json({ ok: false, error: "只有已领取奖品的中奖人能留言晒奖" }, 403);
+  }
+  record.messages = (record.messages || []).filter((m) => m.username.toLowerCase() !== winner.username.toLowerCase());
+  record.messages.push({ username: winner.username, text, at: new Date().toISOString() });
+  await env.LOTTERY_KV.put("draw:" + id, JSON.stringify(record));
+  return json({ ok: true });
+}
+function userPage(uname, records) {
+  const me = uname.toLowerCase();
+  const hosted = records.filter((r) => r.drawn_by.toLowerCase() === me);
+  const won = records.filter((r) => (r.winners || []).some((w) => w.username.toLowerCase() === me));
+  const participated = records.filter((r) => (r.participants || []).some((x) => x.username.toLowerCase() === me));
+  const totalParticipants = hosted.reduce((sum, r) => sum + (r.participants_count || 0), 0);
+  const totalWinners = hosted.reduce((sum, r) => sum + (r.winners || []).length, 0);
+  const totalClaimed = hosted.reduce((sum, r) => sum + Object.keys(r.claimed || {}).length, 0);
+  const claimRate = totalWinners ? Math.round(totalClaimed / totalWinners * 100) : 0;
+  const voidCount = hosted.reduce((sum, r) => sum + (r.winner_history || []).filter((h) => h.status === "voided").length, 0);
+  const rows = hosted.length ? hosted.map((r) => `<div class="card">
+  <div><a href="/r/${r.id}"><b>${esc(r.topic_title)}</b></a></div>
+  ${r.prize_desc ? `<div>奖品：<span class="prizeDesc">${esc(r.prize_desc)}</span></div>` : ""}
+  <p class="muted">参与 ${r.participants_count} 人 · 中奖 ${(r.winners || []).length} 人 · 已领取 ${Object.keys(r.claimed || {}).length} · ${esc(fmtBJ(r.created_at))}</p>
+</div>`).join("") : `<div class="card"><p class="muted">还没有开过抽奖。</p></div>`;
+  return page("@" + uname + " 的抽奖主页", `
+<h1>@${esc(uname)} <span class="gold">抽奖主页</span></h1>
+<div class="sub">开奖记录与信誉数据（最近 ${records.length} 次全站开奖内统计）</div>
+${navHtml("")}
+<div class="stats">
+  <div class="stat"><b>${hosted.length}</b><span>开启抽奖</span></div>
+  <div class="stat"><b>${totalParticipants}</b><span>累计参与人次</span></div>
+  <div class="stat"><b>${totalWinners}</b><span>送出名额</span></div>
+  <div class="stat"><b>${claimRate}%</b><span>奖品领取率</span></div>
+  <div class="stat"><b>${voidCount}</b><span>作废中奖人次数</span></div>
+  <div class="stat"><b>${won.length}</b><span>自己中奖次数</span></div>
+</div>
+<p class="muted">参与过 ${participated.length} 次抽奖，中奖率 ${participated.length ? Math.round(won.length / participated.length * 100) : 0}%。</p>
+<div class="cardGrid">${rows}</div>`, {
+    title: `@${uname} 的抽奖主页 · 許諾抽奖`,
+    description: `开启抽奖 ${hosted.length} 次，累计参与 ${totalParticipants} 人次，奖品领取率 ${claimRate}%`,
+    url: SITE + "/u/" + encodeURIComponent(uname),
+  });
+}
 function statsPage(records) {
   const totalDraws = records.length;
   const totalParticipants = records.reduce((sum, r) => sum + (r.participants_count || 0), 0);
@@ -3010,7 +3166,7 @@ function statsPage(records) {
   }
   const top = (map, n = 10) => [...map.entries()].sort((a, b) => b[1] - a[1]).slice(0, n);
   const rankRows = (entries, unit) => entries.length
-    ? entries.map(([u, c], i) => `<div class="winner"><span class="floor">${i + 1}</span>@${esc(u)} <span class="muted">${c} ${unit}</span></div>`).join("")
+    ? entries.map(([u, c], i) => `<div class="winner"><span class="floor">${i + 1}</span><a href="/u/${encodeURIComponent(u)}">@${esc(u)}</a> <span class="muted">${c} ${unit}</span></div>`).join("")
     : `<p class="muted">暂无数据</p>`;
   const lucky = top(winCount).map(([u, c]) => {
     const parts = partCount.get(u) || 0;
@@ -3039,7 +3195,54 @@ ${navHtml("stats")}
   <div class="card"><b>参与达人榜（参与次数）</b>${rankRows(top(partCount), "次")}</div>
 </div>
 </div>
-<p class="muted">数据来自公开开奖记录，替补顶上后按当前中奖名单统计。</p>`);
+<div class="cols">
+<div class="col">
+  <div class="card"><b>中奖概率模拟器</b>
+    <div class="row">
+      <div><label>参与人数</label><input type="number" id="simPool" value="50" min="1"></div>
+      <div><label>中奖名额</label><input type="number" id="simWin" value="3" min="1"></div>
+      <div><label>替补名额</label><input type="number" id="simBackup" value="2" min="0"></div>
+    </div>
+    <p id="simResult" class="muted"></p>
+  </div>
+</div>
+<div class="col">
+  <div class="card"><b>数据导出</b>
+    <p class="muted">把最近 ${totalDraws} 次开奖记录导出成 CSV，自己分析用。</p>
+    <button class="btn ghost" onclick="exportAllCsv()">导出全站开奖 CSV</button>
+  </div>
+</div>
+</div>
+<p class="muted">数据来自公开开奖记录，替补顶上后按当前中奖名单统计。</p>
+<script>
+function simCalc(){
+  const pool=Math.max(1,parseInt(document.getElementById('simPool').value)||1);
+  const win=Math.min(pool,Math.max(0,parseInt(document.getElementById('simWin').value)||0));
+  const backup=Math.min(pool-win,Math.max(0,parseInt(document.getElementById('simBackup').value)||0));
+  const pWin=(win/pool*100).toFixed(1);
+  const pAny=((win+backup)/pool*100).toFixed(1);
+  document.getElementById('simResult').innerHTML=
+    '每位参与者中奖概率约 <b style="color:#c9a86a">'+pWin+'%</b>'+
+    (backup>0?'，中奖或进替补名单概率约 <b style="color:#c9a86a">'+pAny+'%</b>':'')+
+    '。参与人数越多概率越低，定门槛时可以参考。';
+}
+['simPool','simWin','simBackup'].forEach(id=>document.getElementById(id).addEventListener('input',simCalc));
+simCalc();
+function exportAllCsv(){
+  const rows=${JSON.stringify([
+    ["开奖时间", "帖子标题", "楼主", "奖品说明", "参与人数", "中奖人数", "已领取", "中奖人", "结果链接"],
+    ...records.map((r) => [fmtBJ(r.created_at), r.topic_title, r.drawn_by, r.prize_desc || "",
+      r.participants_count, (r.winners || []).length, Object.keys(r.claimed || {}).length,
+      (r.winners || []).map((w) => "@" + w.username).join(" "), SITE + "/r/" + r.id]),
+  ]).replace(/</g, "\u003c")};
+  const csv='\\ufeff'+rows.map(r=>r.map(c=>'"'+String(c).replace(/"/g,'""')+'"').join(',')).join('\\n');
+  const a=document.createElement('a');
+  a.href=URL.createObjectURL(new Blob([csv],{type:'text/csv'}));
+  a.download='抽奖全站数据.csv';
+  a.click();
+  URL.revokeObjectURL(a.href);
+}
+</script>`);
 }
 function verifyPage() {
   return page("独立验证", `
@@ -3127,9 +3330,39 @@ export default {
     const url = new URL(req.url);
     const path = url.pathname;
     try {
-      if (path === "/") return html(homePage());
+      if (path === "/") {
+        const session = await getSession(env, req);
+        let banner = "";
+        if (session) {
+          const stats = await getUserStats(env, session.username);
+          const pending = (stats.unclaimed || []).filter((e) => !e.deadline || Date.now() <= Date.parse(e.deadline));
+          if (pending.length) {
+            const soonest = pending.map((e) => e.deadline).filter(Boolean).sort()[0];
+            banner = `<div class="card" style="border-color:#c9a86a"><b style="color:#c9a86a">🎁 你有 ${pending.length} 份奖品还没领取</b>` +
+              (soonest ? `<span class="muted"> · 最近一份 ${esc(fmtBJ(soonest))} 过期</span>` : "") +
+              ` <a href="/me">去领取 →</a></div>`;
+          }
+        }
+        return html(homePage(banner));
+      }
       if (path === "/list") return html(listPage(await listDraws(env)));
       if (path === "/verify") return html(verifyPage());
+      if (path === "/manifest.json") {
+        return new Response(JSON.stringify({
+          name: "許諾抽奖", short_name: "許諾抽奖", start_url: "/", display: "standalone",
+          background_color: "#0a0a0a", theme_color: "#0a0a0a",
+          icons: [{ src: "/icon.svg", sizes: "any", type: "image/svg+xml", purpose: "any" }],
+        }), { headers: { "Content-Type": "application/manifest+json" } });
+      }
+      if (path === "/icon.svg") {
+        return new Response(`<svg xmlns="http://www.w3.org/2000/svg" width="512" height="512" viewBox="0 0 512 512"><rect width="512" height="512" rx="96" fill="#0a0a0a"/><rect x="20" y="20" width="472" height="472" rx="80" fill="none" stroke="#c9a86a" stroke-width="6"/><text x="256" y="330" font-size="240" text-anchor="middle" fill="#c9a86a" font-family="serif" font-weight="700">許</text></svg>`,
+          { headers: { "Content-Type": "image/svg+xml", "Cache-Control": "public, max-age=86400" } });
+      }
+      if (path.startsWith("/u/")) {
+        const uname = decodeURIComponent(path.slice(3)).slice(0, 60);
+        if (!uname) return html(page("不存在", `<div class="card"><p>用户不存在。</p></div>`), 404);
+        return html(userPage(uname, await listDrawRecords(env, 100)));
+      }
       if (path === "/stats") return html(statsPage(await listDrawRecords(env, 100)));
       if (path.startsWith("/api/join-status/")) {
         const topicId = parseTopicId(path.slice(17));
@@ -3149,7 +3382,10 @@ export default {
           threshold: a.threshold, draw_at: a.draw_at || null, count: a.count,
           participants: participants.map((x) => ({ floor: x.floor, username: x.username, avatar: x.avatar, excerpt: x.excerpt })) });
       }
-      if (path === "/join") return html(joinPage(await listPendingAutos(env)));
+      if (path === "/join") {
+        const sort = url.searchParams.get("sort") === "time" ? "time" : "remain";
+        return html(joinPage(await listPendingAutos(env), sort));
+      }
       if (path.startsWith("/join/")) {
         const topicId = parseTopicId(path.slice(6));
         if (!topicId) return html(page("页面不存在", `<p>页面不存在。</p><p><a href="/join">看可参与的抽奖</a></p>`), 404);
@@ -3226,6 +3462,7 @@ export default {
       if (path === "/api/claim" && req.method === "POST") return handleClaim(env, req);
       if (path === "/api/void-winner" && req.method === "POST") return handleVoidWinner(env, req);
       if (path === "/api/promote-backup" && req.method === "POST") return handlePromoteBackup(env, req);
+      if (path === "/api/message" && req.method === "POST") return handleMessage(env, req);
       if (path === "/api/settings") return handleSettings(env, req);
       if (path === "/api/pool") return handlePool(env, req);
       if (path === "/api/my-status" && req.method === "POST") return handleMyStatus(env, req);
