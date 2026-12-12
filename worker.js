@@ -1433,7 +1433,7 @@ h1 .gold{color:#c9a86a}
 .sub{color:#999;font-size:14px;margin-bottom:16px}
 .card{background:#141414;border:1px solid #262626;border-radius:14px;padding:20px;margin-bottom:16px}
 label{display:block;font-size:13px;color:#bbb;margin:14px 0 6px}
-input[type=text],input[type=number]{width:100%;background:#0d0d0d;border:1px solid #333;border-radius:8px;color:#fff;padding:11px 12px;font-size:15px}
+input[type=text],input[type=number],input[type=password]{width:100%;background:#0d0d0d;border:1px solid #333;border-radius:8px;color:#fff;padding:11px 12px;font-size:15px}
 input:focus{outline:none;border-color:#c9a86a}
 .row{display:flex;gap:12px}.row>div{flex:1}
 .checks{display:flex;gap:20px;margin-top:14px;font-size:14px;color:#ccc}
@@ -1484,7 +1484,7 @@ details[open]>summary::before{content:"▾ "}
   .card{padding:16px;border-radius:12px}
   label{margin:12px 0 6px}
   .card>label:first-child{margin-top:0}
-  input[type=text],input[type=number]{padding:10px 12px;font-size:16px;height:44px}
+  input[type=text],input[type=number],input[type=password]{padding:10px 12px;font-size:16px;height:44px}
   .row{gap:10px}
   .row label{white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
   .checks{margin-top:12px}
@@ -1521,7 +1521,7 @@ html.light body{background:#f6f4ef;color:#1c1c1c}
 html.light .card,html.light .stat{background:#fff;border-color:#e3ddd0}
 html.light .sub,html.light .muted{color:#777}
 html.light label{color:#555}
-html.light input[type=text],html.light input[type=number],html.light textarea,html.light select{background:#fff!important;border-color:#d8d2c4!important;color:#1c1c1c!important}
+html.light input[type=text],html.light input[type=number],html.light input[type=password],html.light textarea,html.light select{background:#fff!important;border-color:#d8d2c4!important;color:#1c1c1c!important}
 html.light .nav a,html.light .themeBtn{background:#fff;border-color:#d8d2c4;color:#333}
 html.light .nav a.active{background:#c9a86a;color:#111;border-color:#c9a86a}
 html.light .tabBtn{background:#fff;border-color:#d8d2c4;color:#555}
