@@ -365,6 +365,56 @@ async function fetchDrand() {
   } catch { return null; }
 }
 // Webhook 通知：楼主在设置里填地址，自动开奖完成/领奖/替补顺延时 POST JSON 过去
+// 自带 Cloudflare KV：楼主填自己的 CF API Token + KV，自动开奖进度存他自己的 KV，
+// 检查频率不再受本站 KV 写入额度限制（每分钟查）。
+function cfCfgOf(settings) {
+  if (!settings.cf_token_enc || !settings.cf_account_id || !settings.cf_kv_ns) return null;
+  return settings;
+}
+async function cfKv(env, settings, method, key, value) {
+  const token = await decryptText(env.SESSION_SECRET, settings.cf_token_enc);
+  const url = `https://api.cloudflare.com/client/v4/accounts/${settings.cf_account_id}/storage/kv/namespaces/${settings.cf_kv_ns}/values/${encodeURIComponent(key)}`;
+  const ctrl = new AbortController();
+  const timer = setTimeout(() => ctrl.abort(), 8000);
+  try {
+    const r = await fetch(url, {
+      method,
+      headers: { Authorization: "Bearer " + token, "Content-Type": "text/plain" },
+      body: method === "PUT" ? value : undefined,
+      signal: ctrl.signal,
+    });
+    clearTimeout(timer);
+    return r;
+  } catch (e) {
+    clearTimeout(timer);
+    throw e;
+  }
+}
+async function handleCfTest(env, req) {
+  const session = await getSession(env, req);
+  if (!session) return json({ ok: false, error: "请先登录" }, 401);
+  const body = await req.json().catch(() => ({}));
+  const settings = await getSettings(env, session.username);
+  if (body.cf_token) settings.cf_token_enc = await encryptText(env.SESSION_SECRET, String(body.cf_token).trim());
+  if (body.cf_account_id) settings.cf_account_id = String(body.cf_account_id).trim();
+  if (body.cf_kv_ns) settings.cf_kv_ns = String(body.cf_kv_ns).trim();
+  if (!cfCfgOf(settings)) return json({ ok: false, error: "先填 CF API Token、Account ID 和 KV Namespace ID" }, 400);
+  try {
+    const stamp = "lottery-test-" + Date.now();
+    const put = await cfKv(env, settings, "PUT", "xunuo-lottery-test", stamp);
+    if (!put.ok) {
+      const d = await put.json().catch(() => ({}));
+      return json({ ok: false, error: "写入失败：" + (d.errors?.[0]?.message || put.status) + "（确认 Token 有 Workers KV Storage 编辑权限）" }, 400);
+    }
+    const get = await cfKv(env, settings, "GET", "xunuo-lottery-test");
+    const val = get.ok ? await get.text() : "";
+    await cfKv(env, settings, "DELETE", "xunuo-lottery-test").catch(() => {});
+    if (val !== stamp) return json({ ok: false, error: "写入后读回不一致，检查 KV Namespace ID" }, 400);
+    return json({ ok: true });
+  } catch (e) {
+    return json({ ok: false, error: "连不上 Cloudflare：" + e.message }, 400);
+  }
+}
 async function sendTelegram(env, settings, text) {
   if (!settings.tg_token_enc || !settings.tg_chat_id) return { ok: false, error: "未配置 TG" };
   const token = await decryptText(env.SESSION_SECRET, settings.tg_token_enc);
@@ -1137,6 +1187,13 @@ async function maybeAutoDraw(env, auto) {
   const full = auto.threshold && participants.length >= auto.threshold;
   const due = auto.draw_at && Date.now() >= Date.parse(auto.draw_at);
   if (!full && !due) {
+    // 填了自己 CF Key 的楼主：进度写他自己的 KV，不占本站额度，可每分钟查
+    const hostSettings = await getSettings(env, auto.created_by).catch(() => ({}));
+    if (cfCfgOf(hostSettings)) {
+      await cfKv(env, hostSettings, "PUT", "xunuo-lottery-progress:" + auto.topic_id,
+        JSON.stringify({ current: participants.length, last_checked_at: auto.last_checked_at })).catch(() => {});
+      return null;
+    }
     // 人数没变就不写回 KV：每分钟写一次会把写入额度（1000/天）烧完
     if (participants.length !== prevCurrent) {
       await env.LOTTERY_KV.put("auto:" + auto.topic_id, JSON.stringify(auto));
@@ -1191,14 +1248,34 @@ async function runAutoDraws(env) {
   const minuteEpoch = Math.floor(Date.now() / 60000);
   const slot = minuteEpoch % slots;
   let batch = idx.filter((id) => Number(id) % slots === slot);
-  if (!batch.length) return;
-  // 轮换批内顺序：万一单批超请求上限，被跳过的下轮优先，不会一直轮不到
-  const start = minuteEpoch % batch.length;
-  batch = batch.slice(start).concat(batch.slice(0, start));
-  for (const topicId of batch) {
+  // 填了自己 CF Key 的楼主不受轮转限制：每分钟都查（进度写他自己的 KV）
+  // 为此每轮要读全部待开奖记录判断楼主，只读不写，读额度充足
+  const settingsCache = new Map();
+  const priority = [];
+  const records = new Map();
+  for (const topicId of idx) {
     const raw = await env.LOTTERY_KV.get("auto:" + topicId);
-    if (!raw) { await autoIndexRemove(env, topicId); continue; }
-    try { await maybeAutoDraw(env, JSON.parse(raw)); } catch {}
+    if (!raw) continue;
+    let auto;
+    try { auto = JSON.parse(raw); } catch { continue; }
+    records.set(topicId, auto);
+    const host = (auto.created_by || "").toLowerCase();
+    if (!settingsCache.has(host)) {
+      settingsCache.set(host, await getSettings(env, auto.created_by).catch(() => ({})));
+    }
+    if (cfCfgOf(settingsCache.get(host))) priority.push(topicId);
+  }
+  const prioritySet = new Set(priority.slice(0, 20));
+  batch = batch.filter((id) => !prioritySet.has(id));
+  // 轮换批内顺序：万一单批超请求上限，被跳过的下轮优先，不会一直轮不到
+  if (batch.length) {
+    const start = minuteEpoch % batch.length;
+    batch = batch.slice(start).concat(batch.slice(0, start));
+  }
+  for (const topicId of [...prioritySet, ...batch]) {
+    const auto = records.get(topicId);
+    if (!auto) { await autoIndexRemove(env, topicId); continue; }
+    try { await maybeAutoDraw(env, auto); } catch {}
   }
 }
 
@@ -1272,8 +1349,8 @@ async function handleSettings(env, req) {
   if (!session) return json({ ok: false, error: "请先登录" }, 401);
   if (req.method === "GET") {
     const s = await getSettings(env, session.username);
-    const { tg_token_enc, ...safe } = s;
-    return json({ ok: true, settings: { ...safe, tg_configured: !!tg_token_enc } });
+    const { tg_token_enc, cf_token_enc, ...safe } = s;
+    return json({ ok: true, settings: { ...safe, tg_configured: !!tg_token_enc, cf_configured: !!cf_token_enc } });
   }
   const body = await req.json().catch(() => ({}));
   const settings = {
@@ -1307,6 +1384,19 @@ async function handleSettings(env, req) {
     if (body.tg_chat_id !== undefined && String(body.tg_chat_id).trim()) {
       settings.tg_chat_id = String(body.tg_chat_id).trim().slice(0, 40);
     }
+    if (prevTg.cf_token_enc) settings.cf_token_enc = prevTg.cf_token_enc;
+    if (prevTg.cf_account_id) settings.cf_account_id = prevTg.cf_account_id;
+    if (prevTg.cf_kv_ns) settings.cf_kv_ns = prevTg.cf_kv_ns;
+    if (body.cf_token) {
+      settings.cf_token_enc = await encryptText(env.SESSION_SECRET, String(body.cf_token).trim().slice(0, 200));
+    }
+    if (body.cf_clear) { delete settings.cf_token_enc; delete settings.cf_account_id; delete settings.cf_kv_ns; }
+    if (body.cf_account_id !== undefined && String(body.cf_account_id).trim()) {
+      settings.cf_account_id = String(body.cf_account_id).trim().slice(0, 64);
+    }
+    if (body.cf_kv_ns !== undefined && String(body.cf_kv_ns).trim()) {
+      settings.cf_kv_ns = String(body.cf_kv_ns).trim().slice(0, 64);
+    }
   }
   if (Array.isArray(body.templates)) {
     settings.templates = body.templates.slice(0, 10)
@@ -1317,8 +1407,8 @@ async function handleSettings(env, req) {
     if (Array.isArray(prev.templates)) settings.templates = prev.templates;
   }
   await env.LOTTERY_KV.put("settings:" + session.username.toLowerCase(), JSON.stringify(settings));
-  const { tg_token_enc, ...safeSettings } = settings;
-  return json({ ok: true, settings: { ...safeSettings, tg_configured: !!tg_token_enc } });
+  const { tg_token_enc, cf_token_enc, ...safeSettings } = settings;
+  return json({ ok: true, settings: { ...safeSettings, tg_configured: !!tg_token_enc, cf_configured: !!cf_token_enc } });
 }
 async function handleMyStatus(env, req) {
   const session = await getSession(env, req);
@@ -2194,6 +2284,17 @@ if(tgTestBtn)tgTestBtn.onclick=async()=>{
   msg.innerHTML=d.ok?'<span class="ok">测试消息已发送，去 TG 看看。记得点下面「保存设置」保存。</span>'
     :'<span class="err">'+escapeHtml(d.error||'发送失败')+'</span>';
 };
+const cfTestBtn=document.getElementById('cfTestBtn');
+if(cfTestBtn)cfTestBtn.onclick=async()=>{
+  const msg=document.getElementById('cfMsg');
+  msg.textContent='测试中…';
+  const d=await (await fetch('/api/cf-test',{method:'POST',headers:{'Content-Type':'application/json'},
+    body:JSON.stringify({cf_token:document.getElementById('cfToken').value.trim(),
+      cf_account_id:document.getElementById('cfAccountId').value.trim(),
+      cf_kv_ns:document.getElementById('cfKvNs').value.trim()})})).json();
+  msg.innerHTML=d.ok?'<span class="ok">连接成功，记得点下面「保存设置」保存。之后你的自动开奖每分钟检查。</span>'
+    :'<span class="err">'+escapeHtml(d.error||'测试失败')+'</span>';
+};
 $('checkBtn').onclick=async()=>{
   const topic=$('checkTopic').value.trim();
   if(!topic){$('checkMsg').textContent='先贴帖子链接';return;}
@@ -2664,6 +2765,24 @@ async function listDrawRecords(env, limit = 100) {
   records.sort((a, b) => b.created_at.localeCompare(a.created_at));
   return records.slice(0, limit);
 }
+async function mergeCfProgress(env, autos) {
+  const cache = new Map();
+  for (const a of autos) {
+    const host = (a.created_by || "").toLowerCase();
+    if (!cache.has(host)) cache.set(host, await getSettings(env, a.created_by).catch(() => ({})));
+    const st = cache.get(host);
+    if (!cfCfgOf(st)) continue;
+    try {
+      const r = await cfKv(env, st, "GET", "xunuo-lottery-progress:" + a.topic_id);
+      if (r.ok) {
+        const prog = JSON.parse(await r.text());
+        if (typeof prog.current === "number") a.current = prog.current;
+        if (prog.last_checked_at) a.last_checked_at = prog.last_checked_at;
+      }
+    } catch {}
+  }
+  return autos;
+}
 async function listPendingAutos(env, limit = 30) {
   const idx = await autoIndexEnsure(env);
   const ids = idx.slice(-limit); // 最近设置的优先展示，单页请求数有上限
@@ -2681,9 +2800,10 @@ async function listPendingAutos(env, limit = 30) {
       seed_commitment: a.seed_commitment || null,
       prize_desc: a.prize_desc || "",
       current: a.current || 0, keyword: a.opts?.keyword || "",
-      created_at: a.created_at,
+      created_at: a.created_at, created_by: a.created_by,
     });
   }
+  await mergeCfProgress(env, autos);
   // 快满的排前面（定时开奖按开奖时间近的排前面），其次新的在前
   const remainOf = (a) => a.threshold ? a.threshold - a.current : 999999;
   autos.sort((a, b) =>
@@ -3010,6 +3130,14 @@ ${navHtml("panel", userNav(session))}
     <input type="text" id="tgChatId" placeholder="例如：123456789" value="${esc(settings.tg_chat_id || "")}">
     <button class="btn ghost" id="tgTestBtn">发送 TG 测试消息</button>
     <p id="tgMsg" class="muted"></p>
+    <label>自带 Cloudflare 加速检查（选填）：填自己的 CF API Token，自动开奖每分钟检查，不受本站额度轮转限制。Token 只需 Workers KV Storage 编辑权限，加密存储${settings.cf_token_enc ? "；已保存，留空不改" : ""}</label>
+    <input type="password" id="cfToken" placeholder="${settings.cf_token_enc ? "已保存，留空不改" : "CF API Token"}" autocomplete="off">
+    <label>Cloudflare Account ID（CF 后台右侧栏可复制）</label>
+    <input type="text" id="cfAccountId" placeholder="32 位字符" value="${esc(settings.cf_account_id || "")}">
+    <label>KV Namespace ID（CF 后台 Workers & Pages → KV 里建一个，复制它的 ID）</label>
+    <input type="text" id="cfKvNs" placeholder="32 位字符" value="${esc(settings.cf_kv_ns || "")}">
+    <button class="btn ghost" id="cfTestBtn">测试 Cloudflare 连接</button>
+    <p id="cfMsg" class="muted"></p>
     <label>Webhook 通知地址（选填，https；自动开奖完成、奖品被领取、替补顺延时 POST JSON 通知）</label>
     <input type="text" id="webhook" placeholder="https://…" value="${esc(settings.webhook || "")}">
     <button class="btn ghost" id="saveBlacklistBtn">保存设置</button>
@@ -3065,7 +3193,10 @@ $('saveBlacklistBtn').onclick=async()=>{
   const cur=await (await fetch('/api/settings')).json();
   const s=cur.ok?cur.settings:{};
   const body={count:s.count||1,keyword:s.keyword||'',exclude:s.exclude||'',threshold:s.threshold||10,blacklist:$('blacklist').value.trim(),webhook:$('webhook').value.trim(),pool_warn:parseInt(document.getElementById('poolWarn')?.value)||0,
-    tg_token:document.getElementById('tgToken')?.value.trim()||'',tg_chat_id:document.getElementById('tgChatId')?.value.trim()||''};
+    tg_token:document.getElementById('tgToken')?.value.trim()||'',tg_chat_id:document.getElementById('tgChatId')?.value.trim()||'',
+    cf_token:document.getElementById('cfToken')?.value.trim()||'',
+    cf_account_id:document.getElementById('cfAccountId')?.value.trim()||'',
+    cf_kv_ns:document.getElementById('cfKvNs')?.value.trim()||''};
   const d=await (await fetch('/api/settings',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify(body)})).json();
   $('settingsMsg').innerHTML=d.ok?'<span class="ok">已保存，黑名单和 Webhook 立即生效。</span>':'<span class="err">'+escapeHtml(d.error||'保存失败')+'</span>';
 };
@@ -3541,6 +3672,7 @@ export default {
       if (path === "/api/promote-backup" && req.method === "POST") return handlePromoteBackup(env, req);
       if (path === "/api/message" && req.method === "POST") return handleMessage(env, req);
       if (path === "/api/tg-test" && req.method === "POST") return handleTgTest(env, req);
+      if (path === "/api/cf-test" && req.method === "POST") return handleCfTest(env, req);
       if (path === "/api/settings") return handleSettings(env, req);
       if (path === "/api/pool") return handlePool(env, req);
       if (path === "/api/my-status" && req.method === "POST") return handleMyStatus(env, req);
