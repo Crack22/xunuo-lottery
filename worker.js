@@ -2920,20 +2920,6 @@ ${navHtml("panel", userNav(session))}
     <input type="text" id="drawSearch" placeholder="搜索标题" style="margin:10px 0 4px">
     ${drawRows}
   </div>
-</div>
-<div class="col">
-  <div class="card"><b>我的战绩</b>
-    <p class="muted">参与抽奖 ${myParticipated} 次 · 中奖 ${won.length} 次 · 中奖率 ${myWinRate}% · 开启抽奖 ${draws.length} 次 · 未领奖品 ${stats.unclaimed.length} 份${myBackups.length ? ` · 替补等待中 ${myBackups.length} 个` : ""}</p>
-    ${myBackups.map(({ draw, backup }) => `<p class="muted">替补等待：<a href="/r/${draw.id}">${esc(draw.topic_title)}</a>（#${backup.floor} 楼${backup.tier ? ` · ${esc(backup.tier)}` : ""}，中奖人作废/过期未领时顶上）</p>`).join("")}
-    <button class="btn ghost" onclick="makeRecordCard(this)">生成战绩分享图</button>
-  </div>
-  <div class="card"><b>我中奖的（${won.length}）</b>${wonRows}</div>
-  <div class="card"><b>查我的参与状态</b>
-    <label>帖子链接</label>
-    <input type="text" id="checkTopic" placeholder="粘贴抽奖帖链接，看我参与了没、中奖了没">
-    <button class="btn ghost" id="checkBtn">查询</button>
-    <p id="checkMsg" class="muted"></p>
-  </div>
   <div class="card" id="pool"><b>奖品池</b>
     <p class="muted">预存奖品（CDK、兑换码等，一行一份，加密存储）。开奖时勾选「从奖品池自动发奖」，系统按顺序自动发放。当前池里有 <b id="poolCount" style="color:#c9a86a">${poolCount || 0}</b> 份。</p>
     <textarea id="poolText" style="min-height:80px" placeholder="一行一份奖品，粘贴进来点添加"></textarea>
@@ -2952,6 +2938,20 @@ ${navHtml("panel", userNav(session))}
     <input type="text" id="webhook" placeholder="https://…" value="${esc(settings.webhook || "")}">
     <button class="btn ghost" id="saveBlacklistBtn">保存设置</button>
     <p id="settingsMsg" class="muted"></p>
+  </div>
+</div>
+<div class="col">
+  <div class="card"><b>我的战绩</b>
+    <p class="muted">参与抽奖 ${myParticipated} 次 · 中奖 ${won.length} 次 · 中奖率 ${myWinRate}% · 开启抽奖 ${draws.length} 次 · 未领奖品 ${stats.unclaimed.length} 份${myBackups.length ? ` · 替补等待中 ${myBackups.length} 个` : ""}</p>
+    ${myBackups.map(({ draw, backup }) => `<p class="muted">替补等待：<a href="/r/${draw.id}">${esc(draw.topic_title)}</a>（#${backup.floor} 楼${backup.tier ? ` · ${esc(backup.tier)}` : ""}，中奖人作废/过期未领时顶上）</p>`).join("")}
+    <button class="btn ghost" onclick="makeRecordCard(this)">生成战绩分享图</button>
+  </div>
+  <div class="card"><b>我中奖的（${won.length}）</b>${wonRows}</div>
+  <div class="card"><b>查我的参与状态</b>
+    <label>帖子链接</label>
+    <input type="text" id="checkTopic" placeholder="粘贴抽奖帖链接，看我参与了没、中奖了没">
+    <button class="btn ghost" id="checkBtn">查询</button>
+    <p id="checkMsg" class="muted"></p>
   </div>
 </div>
 </div>
