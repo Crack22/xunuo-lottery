@@ -769,10 +769,12 @@ async function handleDraw(env, req) {
     if (participants.length === 0) return json({ ok: false, error: "没有符合条件的参与者，检查关键词和过滤设置" }, 400);
     if (count > participants.length) return json({ ok: false, error: `参与者只有 ${participants.length} 人，中奖人数不能超过这个数` }, 400);
     let poolPrizes = null;
+    let poolCategory = "";
     if (body.use_pool) {
       const taken = await takeFromPool(env, session.username, String(body.pool_category || "").trim(), count);
       if (taken.error) return json({ ok: false, error: taken.error }, 400);
       poolPrizes = taken.prizes;
+      poolCategory = taken.category;
       await warnPoolLow(env, session.username);
     }
     const record = await createDraw(env, {
@@ -781,6 +783,7 @@ async function handleDraw(env, req) {
       unclaimedLimit: normalizeUnclaimedLimit(body.unclaimed_limit),
       prizeDesc: String(body.prize_desc || "").trim().slice(0, 100),
       backupCount: body.backup_count, backupMode: body.backup_mode,
+      extra: poolPrizes ? { from_pool: true, pool_category: poolCategory } : {},
     });
     await assignPrizes(env, record, poolPrizes || (Array.isArray(body.prizes) ? body.prizes : []));
     return json({ ok: true, id: record.id, url: SITE + "/r/" + record.id, winners: record.winners, backups: record.backups, participants: participants.map((p) => ({ floor: p.floor, username: p.username, avatar: p.avatar })), participants_count: participants.length, announce_text: announceText(record), topic_url: record.topic_url });
@@ -1247,7 +1250,7 @@ async function maybeAutoDraw(env, auto) {
   const record = await createDraw(env, {
     topicId: auto.topic_id, topic, op, drawnBy: auto.created_by,
     count: auto.count, participants: pool, opts: auto.opts,
-    extra: { auto: true, threshold: auto.threshold, mode: auto.mode || "count", draw_at: auto.draw_at || null },
+    extra: { auto: true, threshold: auto.threshold, mode: auto.mode || "count", draw_at: auto.draw_at || null, from_pool: !!auto.from_pool, pool_category: auto.pool_category || "" },
     seed, seedCommitment: auto.seed_commitment || null,
     tiers: auto.tiers || null,
     claimDays: auto.claim_days || 0,
@@ -3171,9 +3174,12 @@ ${navHtml("panel", userNav(session))}
   <div class="card" id="pool"><b>奖品池</b>
     <p class="muted">按奖品分类单独库存（CDK、兑换码等，一行一份，加密存储）。开奖时勾选「从奖品池自动发奖」并选分类，系统从该分类按顺序发放。当前共 <b id="poolCount" style="color:#c9a86a">${poolCount || 0}</b> 份。</p>
     <div id="poolCats">${poolCats.length ? poolCats.map((c) => `<div class="winner"><span class="floor">${c.count}</span>${esc(c.name)} <span class="muted">份</span></div>`).join("") : `<p class="muted">暂无库存，先在下面添加。</p>`}</div>
-    <label>奖品分类（选已有或输入新分类名，如：月卡 CDK、兑换码）</label>
-    <input type="text" id="poolCategory" list="poolCatNames" placeholder="默认库存" value="${poolCats[0] ? esc(poolCats[0].name) : "默认库存"}">
-    <datalist id="poolCatNames">${poolCats.map((c) => `<option value="${esc(c.name)}">`).join("")}</datalist>
+    <label>奖品分类</label>
+    <select id="poolCategory" style="width:100%;background:#0d0d0d;border:1px solid #333;border-radius:8px;color:#fff;padding:11px 12px;font-size:15px">
+      ${poolCats.map((c) => `<option value="${esc(c.name)}">${esc(c.name)}（${c.count} 份）</option>`).join("")}
+      <option value="__new__">＋ 新建分类…</option>
+    </select>
+    <input type="text" id="poolCategoryNew" placeholder="新分类名，如：月卡 CDK、兑换码" style="display:none;margin-top:8px">
     <textarea id="poolText" style="min-height:80px" placeholder="一行一份奖品，粘贴进来点添加"></textarea>
     <button class="btn ghost" id="poolAddBtn">添加到该分类</button>
     <button class="btn ghost" id="poolClearBtn">清空该分类</button>
@@ -3181,6 +3187,24 @@ ${navHtml("panel", userNav(session))}
     <input type="number" id="poolWarn" min="0" value="${settings.pool_warn || 0}">
     ${settings.pool_warn && poolCount < settings.pool_warn ? `<p class="err">库存不足：池里只剩 ${poolCount} 份，低于预警线 ${settings.pool_warn} 份，快补充。</p>` : ""}
     <p id="poolMsg" class="muted"></p>
+  </div>
+  <div class="card"><b>奖品领取情况</b>
+    ${(() => {
+      const mine = records.filter((r) => r.drawn_by.toLowerCase() === session.username.toLowerCase() && r.prizes_enc);
+      const unclaimed = [];
+      const claimed = [];
+      for (const r of mine) {
+        for (const w of r.winners) {
+          const item = { r, w, at: r.claimed?.[w.username] || null };
+          (item.at ? claimed : unclaimed).push(item);
+        }
+      }
+      const line = ({ r, w, at }) => `<div class="winner">@${esc(w.username)} <span class="muted">· <a href="/r/${r.id}">${esc(r.topic_title)}</a>${r.pool_category ? ` · 「${esc(r.pool_category)}」` : ""}${at ? ` · ${esc(fmtBJ(at))} 领取` : (w.claim_deadline || r.claim_deadline) ? ` · 截止 ${esc(fmtBJ(w.claim_deadline || r.claim_deadline))}` : ""}</span></div>`;
+      return `<p class="muted">未领取 <b style="color:#c9a86a">${unclaimed.length}</b> 份 · 已领取 <b style="color:#c9a86a">${claimed.length}</b> 份（只统计已填奖品的开奖）</p>`
+        + (unclaimed.length ? `<p class="muted" style="margin-top:8px">未领取：</p>` + unclaimed.slice(0, 20).map(line).join("") : "")
+        + (claimed.length ? `<p class="muted" style="margin-top:8px">已领取：</p>` + claimed.slice(0, 20).map(line).join("") : "")
+        + (!unclaimed.length && !claimed.length ? `<p class="muted">暂无发奖记录。</p>` : "");
+    })()}
   </div>
   <div class="card"><b>我的默认设置</b>
     <p class="muted">默认中奖人数 ${settings.count || 1} · 满人数开奖 ${settings.threshold || 10} 人${settings.keyword ? ` · 关键词「${esc(settings.keyword)}」` : ""}。在首页改好数值后点「保存默认设置」更新。</p>
@@ -3247,23 +3271,36 @@ window.copyBadge=(topicId,el)=>{
   el.textContent='已复制，贴到帖子里';
   setTimeout(()=>el.textContent='复制进度图',2000);
 };
-function renderPoolCats(cats){
+function renderPoolCats(cats,keep){
   $('poolCats').innerHTML=cats&&cats.length
     ?cats.map(c=>'<div class="winner"><span class="floor">'+c.count+'</span>'+escapeHtml(c.name)+' <span class="muted">份</span></div>').join('')
     :'<p class="muted">暂无库存，先在下面添加。</p>';
-  $('poolCatNames').innerHTML=(cats||[]).map(c=>'<option value="'+escapeHtml(c.name)+'">').join('');
+  const sel=$('poolCategory');
+  sel.innerHTML=(cats||[]).map(c=>'<option value="'+escapeHtml(c.name)+'">'+escapeHtml(c.name)+'（'+c.count+' 份）</option>').join('')
+    +'<option value="__new__">＋ 新建分类…</option>';
+  if(keep&&(cats||[]).some(c=>c.name===keep))sel.value=keep;
+  $('poolCategoryNew').style.display=sel.value==='__new__'?'':'none';
 }
+function poolCategoryValue(){
+  const sel=$('poolCategory');
+  if(sel.value==='__new__')return $('poolCategoryNew').value.trim()||'默认库存';
+  return sel.value||'默认库存';
+}
+$('poolCategory').addEventListener('change',function(){
+  $('poolCategoryNew').style.display=this.value==='__new__'?'':'none';
+  if(this.value==='__new__')$('poolCategoryNew').focus();
+});
 $('poolAddBtn').onclick=async()=>{
   const text=$('poolText').value.trim();
-  const category=$('poolCategory').value.trim()||'默认库存';
+  const category=poolCategoryValue();
   if(!text){$('poolMsg').textContent='先填奖品，一行一份';return;}
   const d=await (await fetch('/api/pool',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({action:'add',text,category})})).json();
-  if(d.ok){$('poolCount').textContent=d.count;renderPoolCats(d.categories);$('poolText').value='';
+  if(d.ok){$('poolCount').textContent=d.count;renderPoolCats(d.categories,category);$('poolText').value='';$('poolCategoryNew').value='';
     $('poolMsg').innerHTML='<span class="ok">已添加 '+d.added+' 份到「'+escapeHtml(category)+'」，共 '+d.count+' 份。</span>';}
   else $('poolMsg').innerHTML='<span class="err">'+escapeHtml(d.error||'添加失败')+'</span>';
 };
 $('poolClearBtn').onclick=async()=>{
-  const category=$('poolCategory').value.trim()||'默认库存';
+  const category=poolCategoryValue();
   if(!confirm('确认清空「'+category+'」分类？里面的奖品会全部删除，其它分类不受影响。'))return;
   const d=await (await fetch('/api/pool',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({action:'clear',category})})).json();
   if(d.ok){$('poolCount').textContent=d.count;renderPoolCats(d.categories);
