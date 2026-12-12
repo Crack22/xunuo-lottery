@@ -14,8 +14,10 @@
 
 ## 两个版本（Fork 部署选一个）
 
-- **Cloudflare 版（[cf/](cf/README.md)）**：单文件 Worker + KV，免费版可直接部署，功能齐全，适合单论坛小规模社区。
-- **服务器版（[server/](server/README.md)）**：Node.js + SQLite 零依赖可部署代码，`node server.js` 直接跑，数据库事务保证不重复开奖/发奖。
+- **Cloudflare 版（[cf/](cf/README.md) / [`cloudflare` 分支](https://github.com/Crack22/xunuo-lottery/tree/cloudflare)）**：单文件 Worker + KV，免费版可直接部署，功能齐全，适合单论坛小规模社区。
+- **服务器版（[server/](server/README.md) / [`server` 分支](https://github.com/Crack22/xunuo-lottery/tree/server)）**：Node.js + SQLite 零依赖可部署代码，`node server.js` 直接跑，数据库事务保证不重复开奖/发奖。
+
+Fork 时可以直接选对应分支，只拿自己要的那一版；`main` 分支两版都在。
 
 ---
 
@@ -118,13 +120,15 @@
   待开奖多时分批轮查（≤10 个每分钟全查，约 1200 个同时待开奖也能保证每帖 2 小时内查一次），
   避免烧穿免费版 list 1000 次/天、write 1000 次/天的额度。
 
-## 部署
+## 部署（Cloudflare 版）
+
+服务器版部署见 [server/README.md](server/README.md)。
 
 ### 前置
 1. 一个 Cloudflare 账号（免费版即可）。
 2. 在论坛的 Connect 授权站注册应用，拿到 `client_id` / `client_secret`，
    回调地址填 `https://<你的域名>/oauth/callback`，scope 填 `openid profile`。
-3. 改 `worker.js` 顶部常量：`CLIENT_ID`、`ISSUER`、`FORUM`、`SITE`、`REDIRECT_URI`。
+3. 改 `cf/worker.js` 顶部常量：`CLIENT_ID`、`ISSUER`、`FORUM`、`SITE`、`REDIRECT_URI`。
 
 ### 方式一：deploy.py（Cloudflare API）
 ```bash
@@ -132,6 +136,7 @@ export CLOUDFLARE_API_TOKEN=<你的 API Token>   # 权限：Workers Scripts Edit
 export CLOUDFLARE_ACCOUNT_ID=<你的账号 ID>
 export LOTTERY_HOSTNAME=lottery.example.com     # 可选，自定义域名（需已在该账号下托管 zone）
 export LOTTERY_ZONE=example.com                # 可选，配合上面
+cd cf
 python3 deploy.py
 ```
 脚本会：创建/复用 KV 命名空间并绑定 `LOTTERY_KV`、上传 Worker、设置每分钟 cron、绑定自定义域名。
@@ -141,6 +146,7 @@ python3 deploy.py
 
 ### 方式二：wrangler
 ```bash
+cd cf
 cp wrangler.toml.example wrangler.toml   # 改 KV namespace id 和域名
 wrangler kv namespace create LOTTERY_KV
 wrangler secret put SESSION_SECRET
