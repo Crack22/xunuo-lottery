@@ -316,42 +316,8 @@ function buildParticipants(posts, op, opts) {
   }
   return list.sort((a, b) => a.floor - b.floor);
 }
-// 注册天数门槛（防小号）：查论坛用户资料的注册时间，KV 缓存 7 天。
-// 查不到的保留（不误杀），单次最多查 45 个新用户，避免超子请求上限。
-async function filterByAccountAge(env, participants, minDays, strict) {
-  if (!minDays || !participants.length) return participants;
-  const cutoff = Date.now() - minDays * 86400000;
-  const out = [];
-  let fetched = 0;
-  for (const p of participants) {
-    let created = null;
-    const cacheKey = "userage:" + p.username.toLowerCase();
-    try {
-      const cached = await env.LOTTERY_KV.get(cacheKey);
-      if (cached) created = JSON.parse(cached).created_at;
-    } catch {}
-    if (!created && fetched < 45) {
-      fetched++;
-      try {
-        const r = await fetch(`${FORUM}/u/${encodeURIComponent(p.username)}.json`, { headers: { Accept: "application/json" } });
-        if (r.ok) {
-          const d = await r.json();
-          created = d.user?.created_at || null;
-          if (created) {
-            try { await env.LOTTERY_KV.put(cacheKey, JSON.stringify({ created_at: created }), { expirationTtl: 7 * 86400 }); } catch {}
-          }
-        }
-      } catch {}
-    }
-    if (created && Date.parse(created) > cutoff) continue;
-    if (!created && strict) continue;
-    out.push(p);
-  }
-  return out;
-}
 async function buildParticipantsAsync(env, posts, op, opts) {
-  const list = buildParticipants(posts, op, opts);
-  return filterByAccountAge(env, list, opts.minAccountDays || 0, !!opts.strictAge);
+  return buildParticipants(posts, op, opts);
 }
 // drand 公共随机信标（League of Entropy，Cloudflare 等机构共同维护）：
 // 开奖时取最新一轮随机数与种子混合。信标值开奖前全世界都不知道，
@@ -677,8 +643,6 @@ function normalizeOpts(body) {
     minLen: Math.max(0, Math.min(500, parseInt(body.min_len, 10) || 0)),
     maxFloor: Math.max(0, Math.min(100000, parseInt(body.max_floor, 10) || 0)),
     minTrust: Math.max(0, Math.min(4, parseInt(body.min_trust, 10) || 0)),
-    minAccountDays: Math.max(0, Math.min(3650, parseInt(body.min_account_days, 10) || 0)),
-    strictAge: !!body.strict_age,
     excludeEdited: !!body.exclude_edited,
     weighted: !!body.weighted,
     tailDigit: body.tail_digit === undefined || body.tail_digit === null || body.tail_digit === ""
@@ -2358,7 +2322,6 @@ document.getElementById('prizeDesc').addEventListener('change',async function(){
     <div class="checks">
       <label style="white-space:nowrap"><input type="checkbox" id="weighted"> 按点赞权重抽奖</label>
         <label style="white-space:nowrap"><input type="checkbox" id="excludeEdited"> 排除编辑过的回复</label>
-        <label style="white-space:nowrap"><input type="checkbox" id="strictAge"> 注册天数严格模式（查不到注册时间的暂不纳入）</label>
     </div>
     <label>尾数玩法（选填，填 0-9：楼层尾号命中的优先中奖，留空为随机抽）</label>
     <input type="number" id="tailDigit" min="0" max="9" placeholder="留空为随机抽">
@@ -2372,13 +2335,6 @@ document.getElementById('prizeDesc').addEventListener('change',async function(){
       <div><label>达标加抽人数</label><input type="number" id="stepAdd" value="0" min="0" max="50"></div>
     </div>
     <p class="muted">组队：每位中奖人带楼层相邻的下一位参与者一起中奖，奖品份数翻倍准备。幸运数字：回复里写 0-100 的数字，最接近种子目标数的中奖。预测：回复写「猜X」，猜中第一名中奖楼层尾号的进预测命中名单。签到帖抽奖：关键词填「签到」+ 自动开奖即可。</p>
-    <div class="row">
-      <div><label>注册天数门槛（防小号）</label>
-        <select id="minAccountDays" style="width:100%;background:#0d0d0d;border:1px solid #333;border-radius:8px;color:#fff;padding:11px 12px;font-size:15px">
-          <option value="0">不限</option><option value="1">注册满 1 天</option><option value="7">注册满 7 天</option>
-          <option value="30">注册满 30 天</option><option value="90">注册满 90 天</option>
-        </select></div>
-    </div>
     <div class="row">
       <div><label>排除近期中奖者</label>
         <select id="excludeRecent" style="width:100%;background:#0d0d0d;border:1px solid #333;border-radius:8px;color:#fff;padding:11px 12px;font-size:15px">
@@ -2488,7 +2444,7 @@ const $=id=>document.getElementById(id);
 let me=null;
 function opts(){return{topic:$('topic').value.trim(),count:parseInt($('count').value)||1,keyword:$('keyword').value.trim(),exclude:$('exclude').value.trim(),excludeOp:$('excludeOp').checked,
   min_len:parseInt($('minLen').value)||0,min_trust:parseInt($('minTrust').value)||0,max_floor:parseInt($('maxFloor').value)||0,
-  min_account_days:parseInt($('minAccountDays').value)||0,exclude_edited:$('excludeEdited').checked,strict_age:document.getElementById('strictAge')?document.getElementById('strictAge').checked:false,
+  exclude_edited:$('excludeEdited').checked,
   prize_desc:$('prizeDesc').value.trim(),
   backup_count:parseInt($('backupCount').value)||0,backup_mode:$('backupMode').value,
   weighted:$('weighted').checked,team:$('teamMode').checked,lucky:$('luckyMode').checked,predict:$('predictMode').checked,step_at:parseInt($('stepAt').value)||0,step_add:parseInt($('stepAdd').value)||0,tail_digit:$('tailDigit').value===''?null:parseInt($('tailDigit').value),exclude_recent:parseInt($('excludeRecent').value)||0,use_pool:$('usePool').checked,pool_category:document.getElementById('poolCategorySel')?.value||''};}
@@ -2577,7 +2533,7 @@ function currentTemplateData(){
     unclaimed_limit:parseInt($('unclaimedLimit').value)||0,
     min_len:parseInt($('minLen').value)||0,min_trust:parseInt($('minTrust').value)||0,
     max_floor:parseInt($('maxFloor').value)||0,weighted:$('weighted').checked,
-    min_account_days:parseInt($('minAccountDays').value)||0,exclude_edited:$('excludeEdited').checked,strict_age:document.getElementById('strictAge')?document.getElementById('strictAge').checked:false,
+    exclude_edited:$('excludeEdited').checked,
     prize_desc:$('prizeDesc').value.trim(),
     backup_count:parseInt($('backupCount').value)||0,backup_mode:$('backupMode').value,
     exclude_recent:parseInt($('excludeRecent').value)||0};
@@ -2600,7 +2556,6 @@ function applyTemplate(t){
   $('maxFloor').value=d.max_floor||0;
   $('weighted').checked=!!d.weighted;
   $('excludeRecent').value=String(d.exclude_recent||0);
-  $('minAccountDays').value=String(d.min_account_days||0);
   $('excludeEdited').checked=!!d.exclude_edited;
   $('prizeDesc').value=d.prize_desc||'';
   $('backupCount').value=String(d.backup_count||0);
@@ -3160,7 +3115,6 @@ function resultPage(r, canReply, prizes, viewer) {
     r.opts.maxFloor ? `只抽前 ${r.opts.maxFloor} 楼` : "",
     r.opts.minTrust ? `信任等级 TL${r.opts.minTrust}+` : "",
     r.opts.weighted ? "按回复点赞数加权" : "",
-    r.opts.minAccountDays ? `注册满 ${r.opts.minAccountDays} 天` : "",
     r.opts.excludeEdited ? "排除编辑过的回复" : "",
     r.tiers?.length ? r.tiers.map((t) => `${t.name} ${t.count} 人`).join(" · ") : "",
   ].filter(Boolean).join(" · ");
