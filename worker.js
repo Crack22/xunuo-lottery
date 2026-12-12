@@ -2060,9 +2060,9 @@ function toggleLang(){
 function toggleTheme(){
   var light=document.documentElement.classList.toggle('light');
   try{localStorage.setItem('lottery-theme',light?'light':'dark')}catch(e){}
-  document.querySelectorAll('.themeBtn').forEach(function(b){b.textContent=light?'深色':'浅色'});
+  document.querySelectorAll('.themeBtn:not(.langBtn)').forEach(function(b){b.textContent=light?'深色':'浅色'});
 }
-document.querySelectorAll('.themeBtn').forEach(function(b){
+document.querySelectorAll('.themeBtn:not(.langBtn)').forEach(function(b){
   b.textContent=document.documentElement.classList.contains('light')?'深色':'浅色';
 });
 // 倒计时：页面上所有 .countdown[data-at] 每秒刷新
@@ -2159,7 +2159,7 @@ function navHtml(active, right = "") {
     ["notify", "/notifications", "通知"],
   ];
   return `<div class="nav">${items.map(([k, href, label]) =>
-    `<a href="${href}"${k === active ? ' class="active"' : ""}>${label}</a>`).join("")}<span class="spacer"></span>${right}<button class="themeBtn" onclick="toggleLang()">EN</button><button class="themeBtn" onclick="toggleTheme()">浅色</button></div>`;
+    `<a href="${href}"${k === active ? ' class="active"' : ""}>${label}</a>`).join("")}<span class="spacer"></span>${right}<button class="themeBtn langBtn" onclick="toggleLang()">EN</button><button class="themeBtn" onclick="toggleTheme()">浅色</button></div>`;
 }
 function userNav(session) {
   return session
