@@ -2084,19 +2084,12 @@ try{
 function toggleTheme(){
   var light=document.documentElement.classList.toggle('light');
   try{localStorage.setItem('lottery-theme',light?'light':'dark')}catch(e){}
-  document.querySelectorAll('.themeBtn:not(.soundBtn)').forEach(function(b){b.textContent=light?'深色':'浅色'});
+  document.querySelectorAll('.themeBtn').forEach(function(b){b.textContent=light?'深色':'浅色'});
 }
-document.querySelectorAll('.themeBtn:not(.soundBtn)').forEach(function(b){
+document.querySelectorAll('.themeBtn').forEach(function(b){
   b.textContent=document.documentElement.classList.contains('light')?'深色':'浅色';
 });
-function toggleSound(btn){
-  const off=localStorage.getItem('lottery-sound')==='off';
-  localStorage.setItem('lottery-sound',off?'on':'off');
-  btn.textContent=off?'音效开':'音效关';
-}
-document.querySelectorAll('.soundBtn').forEach(function(b){
-  b.textContent=localStorage.getItem('lottery-sound')==='off'?'音效关':'音效开';
-});
+
 // 倒计时：页面上所有 .countdown[data-at] 每秒刷新
 (function(){
   var els=document.querySelectorAll('.countdown[data-at]');
@@ -2111,19 +2104,6 @@ document.querySelectorAll('.soundBtn').forEach(function(b){
 })();
 // 开奖动画：名单滚动逐个揭晓 + 彩带。participants/winners 为 [{floor,username,avatar,tier?}]
 window.playDrawAnimation=function(participants,winners,done){
-  const soundOn=localStorage.getItem('lottery-sound')!=='off';
-  if(soundOn){
-    try{
-      const ac=new (window.AudioContext||window.webkitAudioContext)();
-      [523,659,784].forEach((f,i)=>{
-        const o=ac.createOscillator(),g=ac.createGain();
-        o.frequency.value=f;o.connect(g);g.connect(ac.destination);
-        g.gain.setValueAtTime(.12,ac.currentTime+i*.15);
-        g.gain.exponentialRampToValueAtTime(.001,ac.currentTime+i*.15+.4);
-        o.start(ac.currentTime+i*.15);o.stop(ac.currentTime+i*.15+.45);
-      });
-    }catch(e){}
-  }
   var overlay=document.createElement('div');overlay.id='drawOverlay';
   overlay.innerHTML='<div class="muted" style="letter-spacing:4px">開 獎 中</div>'+
     '<div class="rollName" id="rollName">…</div><div class="rollFloor" id="rollFloor"></div>'+
@@ -2204,7 +2184,7 @@ function navHtml(active, right = "") {
     ["notify", "/notifications", "通知"],
   ];
   return `<div class="nav">${items.map(([k, href, label]) =>
-    `<a href="${href}"${k === active ? ' class="active"' : ""}>${label}</a>`).join("")}<span class="spacer"></span>${right}<button class="themeBtn soundBtn" onclick="toggleSound(this)">音效开</button><button class="themeBtn" onclick="toggleTheme()">浅色</button></div>`;
+    `<a href="${href}"${k === active ? ' class="active"' : ""}>${label}</a>`).join("")}<span class="spacer"></span>${right}<button class="themeBtn" onclick="toggleTheme()">浅色</button></div>`;
 }
 function userNav(session) {
   return session
