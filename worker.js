@@ -1295,7 +1295,11 @@ async function runAutoDraws(env) {
     if (!settingsCache.has(host)) {
       settingsCache.set(host, await getSettings(env, auto.created_by).catch(() => ({})));
     }
-    if (cfCfgOf(settingsCache.get(host))) priority.push(topicId);
+    const hostSettings = settingsCache.get(host);
+    if (cfCfgOf(hostSettings)) {
+      const interval = hostSettings.check_interval_min || 1;
+      if (minuteEpoch % interval === 0) priority.push(topicId);
+    }
   }
   const prioritySet = new Set(priority.slice(0, 20));
   batch = batch.filter((id) => !prioritySet.has(id));
@@ -1428,6 +1432,11 @@ async function handleSettings(env, req) {
     }
     if (body.cf_kv_ns !== undefined && String(body.cf_kv_ns).trim()) {
       settings.cf_kv_ns = String(body.cf_kv_ns).trim().slice(0, 64);
+    }
+    if (prevTg.check_interval_min) settings.check_interval_min = prevTg.check_interval_min;
+    if (body.check_interval_min !== undefined) {
+      settings.check_interval_min = [1, 2, 5, 10, 30, 60].includes(parseInt(body.check_interval_min, 10))
+        ? parseInt(body.check_interval_min, 10) : 1;
     }
   }
   if (Array.isArray(body.templates)) {
@@ -3201,12 +3210,21 @@ ${navHtml("panel", userNav(session))}
     <input type="text" id="tgChatId" placeholder="例如：123456789" value="${esc(settings.tg_chat_id || "")}">
     <button class="btn ghost" id="tgTestBtn">发送 TG 测试消息</button>
     <p id="tgMsg" class="muted"></p>
-    <label>自带 Cloudflare 加速检查（选填）：填自己的 CF API Token，自动开奖每分钟检查，不受本站额度轮转限制。Token 只需 Workers KV Storage 编辑权限，加密存储${settings.cf_token_enc ? "；已保存，留空不改" : ""}</label>
+    <label>自带 Cloudflare 加速检查（选填）：填自己的 CF API Token，自动开奖按自定义间隔检查，不受本站额度轮转限制。Token 只需 Workers KV Storage 编辑权限，加密存储${settings.cf_token_enc ? "；已保存，留空不改" : ""}</label>
+    <p class="muted" style="margin:4px 0 8px">
+      <a href="https://dash.cloudflare.com/profile/api-tokens" target="_blank" rel="noopener">去创建 API Token →</a>
+      · <a href="https://dash.cloudflare.com/?to=/:account/workers/kv/namespaces" target="_blank" rel="noopener">去建 KV 并复制 Namespace ID →</a>
+      · <a href="https://dash.cloudflare.com/" target="_blank" rel="noopener">Account ID 在 CF 后台右侧栏 →</a>
+    </p>
     <input type="password" id="cfToken" placeholder="${settings.cf_token_enc ? "已保存，留空不改" : "CF API Token"}" autocomplete="off">
     <label>Cloudflare Account ID（CF 后台右侧栏可复制）</label>
     <input type="text" id="cfAccountId" placeholder="32 位字符" value="${esc(settings.cf_account_id || "")}">
     <label>KV Namespace ID（CF 后台 Workers & Pages → KV 里建一个，复制它的 ID）</label>
     <input type="text" id="cfKvNs" placeholder="32 位字符" value="${esc(settings.cf_kv_ns || "")}">
+    <label>自定义检查间隔（填了 CF Key 后生效）</label>
+    <select id="checkInterval" style="width:100%;background:#0d0d0d;border:1px solid #333;border-radius:8px;color:#fff;padding:11px 12px;font-size:15px">
+      ${[1, 2, 5, 10, 30, 60].map((m) => `<option value="${m}"${(settings.check_interval_min || 1) === m ? " selected" : ""}>每 ${m} 分钟检查一次</option>`).join("")}
+    </select>
     <button class="btn ghost" id="cfTestBtn">测试 Cloudflare 连接</button>
     <p id="cfMsg" class="muted"></p>
     <label>Webhook 通知地址（选填，https；自动开奖完成、奖品被领取、替补顺延时 POST JSON 通知）</label>
@@ -3262,7 +3280,8 @@ $('saveBlacklistBtn').onclick=async()=>{
     tg_token:document.getElementById('tgToken')?.value.trim()||'',tg_chat_id:document.getElementById('tgChatId')?.value.trim()||'',
     cf_token:document.getElementById('cfToken')?.value.trim()||'',
     cf_account_id:document.getElementById('cfAccountId')?.value.trim()||'',
-    cf_kv_ns:document.getElementById('cfKvNs')?.value.trim()||''};
+    cf_kv_ns:document.getElementById('cfKvNs')?.value.trim()||'',
+    check_interval_min:parseInt(document.getElementById('checkInterval')?.value)||1};
   const d=await (await fetch('/api/settings',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify(body)})).json();
   $('settingsMsg').innerHTML=d.ok?'<span class="ok">已保存，黑名单和 Webhook 立即生效。</span>':'<span class="err">'+escapeHtml(d.error||'保存失败')+'</span>';
 };
