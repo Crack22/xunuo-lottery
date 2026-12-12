@@ -3124,22 +3124,6 @@ ${navHtml("panel", userNav(session))}
     <p class="muted">默认中奖人数 ${settings.count || 1} · 满人数开奖 ${settings.threshold || 10} 人${settings.keyword ? ` · 关键词「${esc(settings.keyword)}」` : ""}。在首页改好数值后点「保存默认设置」更新。</p>
     <label>黑名单用户名（空格或逗号分隔，在你所有抽奖里自动排除）</label>
     <textarea id="blacklist" style="min-height:60px" placeholder="例如：user1 user2">${esc((settings.blacklist || []).join(" "))}</textarea>
-    <label>TG 通知 Bot Token（@BotFather 创建机器人获得，加密存储${settings.tg_token_enc ? "；已保存，留空不改" : ""}）</label>
-    <input type="password" id="tgToken" placeholder="${settings.tg_token_enc ? "已保存，留空不改" : "123456:ABC-DEF…"}" autocomplete="off">
-    <label>TG Chat ID（先给机器人发条消息，再用 @userinfobot 查自己的数字 ID）</label>
-    <input type="text" id="tgChatId" placeholder="例如：123456789" value="${esc(settings.tg_chat_id || "")}">
-    <button class="btn ghost" id="tgTestBtn">发送 TG 测试消息</button>
-    <p id="tgMsg" class="muted"></p>
-    <label>自带 Cloudflare 加速检查（选填）：填自己的 CF API Token，自动开奖每分钟检查，不受本站额度轮转限制。Token 只需 Workers KV Storage 编辑权限，加密存储${settings.cf_token_enc ? "；已保存，留空不改" : ""}</label>
-    <input type="password" id="cfToken" placeholder="${settings.cf_token_enc ? "已保存，留空不改" : "CF API Token"}" autocomplete="off">
-    <label>Cloudflare Account ID（CF 后台右侧栏可复制）</label>
-    <input type="text" id="cfAccountId" placeholder="32 位字符" value="${esc(settings.cf_account_id || "")}">
-    <label>KV Namespace ID（CF 后台 Workers & Pages → KV 里建一个，复制它的 ID）</label>
-    <input type="text" id="cfKvNs" placeholder="32 位字符" value="${esc(settings.cf_kv_ns || "")}">
-    <button class="btn ghost" id="cfTestBtn">测试 Cloudflare 连接</button>
-    <p id="cfMsg" class="muted"></p>
-    <label>Webhook 通知地址（选填，https；自动开奖完成、奖品被领取、替补顺延时 POST JSON 通知）</label>
-    <input type="text" id="webhook" placeholder="https://…" value="${esc(settings.webhook || "")}">
     <button class="btn ghost" id="saveBlacklistBtn">保存设置</button>
     <p id="settingsMsg" class="muted"></p>
   </div>
@@ -3156,6 +3140,25 @@ ${navHtml("panel", userNav(session))}
     <input type="text" id="checkTopic" placeholder="粘贴抽奖帖链接，看我参与了没、中奖了没">
     <button class="btn ghost" id="checkBtn">查询</button>
     <p id="checkMsg" class="muted"></p>
+  </div>
+  <div class="card"><b>通知与加速</b>
+    <label>TG 通知 Bot Token（@BotFather 创建机器人获得，加密存储${settings.tg_token_enc ? "；已保存，留空不改" : ""}）</label>
+    <input type="password" id="tgToken" placeholder="${settings.tg_token_enc ? "已保存，留空不改" : "123456:ABC-DEF…"}" autocomplete="off">
+    <label>TG Chat ID（先给机器人发条消息，再用 @userinfobot 查自己的数字 ID）</label>
+    <input type="text" id="tgChatId" placeholder="例如：123456789" value="${esc(settings.tg_chat_id || "")}">
+    <button class="btn ghost" id="tgTestBtn">发送 TG 测试消息</button>
+    <p id="tgMsg" class="muted"></p>
+    <label>自带 Cloudflare 加速检查（选填）：填自己的 CF API Token，自动开奖每分钟检查，不受本站额度轮转限制。Token 只需 Workers KV Storage 编辑权限，加密存储${settings.cf_token_enc ? "；已保存，留空不改" : ""}</label>
+    <input type="password" id="cfToken" placeholder="${settings.cf_token_enc ? "已保存，留空不改" : "CF API Token"}" autocomplete="off">
+    <label>Cloudflare Account ID（CF 后台右侧栏可复制）</label>
+    <input type="text" id="cfAccountId" placeholder="32 位字符" value="${esc(settings.cf_account_id || "")}">
+    <label>KV Namespace ID（CF 后台 Workers & Pages → KV 里建一个，复制它的 ID）</label>
+    <input type="text" id="cfKvNs" placeholder="32 位字符" value="${esc(settings.cf_kv_ns || "")}">
+    <button class="btn ghost" id="cfTestBtn">测试 Cloudflare 连接</button>
+    <p id="cfMsg" class="muted"></p>
+    <label>Webhook 通知地址（选填，https；自动开奖完成、奖品被领取、替补顺延时 POST JSON 通知）</label>
+    <input type="text" id="webhook" placeholder="https://…" value="${esc(settings.webhook || "")}">
+    <p class="muted">填好后点左栏「我的默认设置」里的保存设置生效。</p>
   </div>
 </div>
 </div>
