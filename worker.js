@@ -3327,7 +3327,7 @@ return "更晚开奖";
 let lastLabel = "";
 const rows = autos.length? autos.map((a) => {
 const label = dayLabel(a);
-const header = label!== lastLabel? `<h3 style="margin:18px 0 4px;color:#c9a86a">${label}</h3>`: "";
+const header = label!== lastLabel? `<h3 style="margin:18px 0 4px;color:#c9a86a;grid-column:1/-1">${label}</h3>`: "";
 lastLabel = label;
     const tierText = a.tiers?.length
       ? a.tiers.map((t) => `${esc(t.name)} ${t.count} 人`).join(" · ")
