@@ -54,6 +54,7 @@ async function verifyPayload(secret, token) {
   try {
     const payload = JSON.parse(dec.decode(b64urlDecode(body)));
     if (payload.exp && payload.exp < Math.floor(Date.now() / 1000)) return null;
+  if (payload.iat && payload.iat > Math.floor(Date.now() / 1000) + 300) throw new Error("JWT iat 异常");
     return payload;
   } catch { return null; }
 }
@@ -96,7 +97,9 @@ async function verifyIdToken(idToken, nonce) {
   const header = JSON.parse(dec.decode(b64urlDecode(parts[0])));
   const claims = JSON.parse(dec.decode(b64urlDecode(parts[1])));
   const jwks = await (await fetch(JWKS_URL)).json();
-  const jwk = (jwks.keys || []).find((k) => k.kid === header.kid) || (jwks.keys || [])[0];
+  if (header.alg !== "RS256") throw new Error("JWT alg 不受支持");
+  const jwk = (jwks.keys || []).find((k) => k.kid === header.kid);
+  if (!jwk) throw new Error("找不到匹配 kid 的公钥");
   if (!jwk) throw new Error("找不到签名公钥");
   const key = await crypto.subtle.importKey("jwk", jwk, { name: "RSASSA-PKCS1-v1_5", hash: "SHA-256" }, false, ["verify"]);
   const ok = await crypto.subtle.verify("RSASSA-PKCS1-v1_5", key, b64urlDecode(parts[2]), enc.encode(parts[0] + "." + parts[1]));
@@ -885,10 +888,28 @@ async function handleDraw(env, req) {
 }
 
 async function createDraw(env, { topicId, topic, op, drawnBy, count, participants, opts, extra, seed, seedCommitment, tiers, claimDays, unclaimedLimit, prizeDesc, backupCount, backupMode }) {
+  // 并发互斥：同一帖子同时只允许一个开奖在跑（KV 锁，60 秒过期防死锁）
+  const lockKey = "lock:draw:" + topicId;
+  const existingLock = await env.LOTTERY_KV.get(lockKey);
+  if (existingLock && Date.now() - Number(existingLock) < 60000) {
+    throw new Error("这个帖子正在开奖中，请稍等几秒再试");
+  }
+  const alreadyDrawn = await env.LOTTERY_KV.get("topic:" + topicId);
+  if (alreadyDrawn) throw new Error("这个帖子已经开过奖了");
+  await env.LOTTERY_KV.put(lockKey, String(Date.now()), { expirationTtl: 120 });
+  try {
+    return await createDrawInner(env, { topicId, topic, op, drawnBy, count, participants, opts, extra, seed, seedCommitment, tiers, claimDays, unclaimedLimit, prizeDesc, backupCount, backupMode });
+  } finally {
+    await env.LOTTERY_KV.delete(lockKey).catch(() => {});
+  }
+}
+async function createDrawInner(env, { topicId, topic, op, drawnBy, count, participants, opts, extra, seed, seedCommitment, tiers, claimDays, unclaimedLimit, prizeDesc, backupCount, backupMode }) {
   const useSeed = seed || newSeed();
   // drand 信标随机数与种子混合出实际洗牌种子；取不到信标就用原种子
   const drand = await fetchDrand();
   const effectiveSeed = drand ? await sha256Hex(useSeed + ":" + drand.randomness) : useSeed;
+  const participantsHash = await sha256Hex(participants.map((x) => x.floor + "@" + x.username).join(","));
+  const rulesHash = await sha256Hex(JSON.stringify({ keyword: opts.keyword || "", count, tiers: opts.tiers || null, weighted: !!opts.weighted, backup_count: opts.backup_count || 0 }));
   let shuffled = opts.weighted
     ? await seededWeightedOrder(participants, effectiveSeed)
     : await seededShuffle(participants, effectiveSeed);
@@ -969,6 +990,9 @@ async function createDraw(env, { topicId, topic, op, drawnBy, count, participant
     seed_commitment: seedCommitment || null,
     drand_round: drand ? drand.round : null,
     drand_randomness: drand ? drand.randomness : null,
+    drand_ok: !!drand,
+    participants_hash: participantsHash,
+    rules_hash: rulesHash,
     prize_desc: prizeDesc || "",
     backups,
     predict_hits: predictHits,
@@ -3367,7 +3391,7 @@ async function makePoster(btn){
 }
 </script></div>
 ${r.seed ? `<div class="card"><b>公平验证</b>
-<p class="muted">随机种子：<span style="word-break:break-all">${esc(r.seed)}</span>${r.seed_commitment ? `<br>种子哈希（设置自动开奖时已公布）：<span style="word-break:break-all">${esc(r.seed_commitment)}</span>` : ""}${r.drand_round ? `<br>drand 公共随机信标：第 ${r.drand_round} 轮，随机数 <span style="word-break:break-all">${esc(r.drand_randomness)}</span>（开奖时取自 <a href="https://api.drand.sh/public/${r.drand_round}" target="_blank">drand 官网</a>，开奖前全世界都不知道，实际洗牌种子 = SHA-256(种子 + 信标随机数)）` : ""}<br>算法：${r.opts.weighted ? `权重抽奖（权重 = 1 + 回复点赞数），种子经 SHA-256 展开为随机流做加权抽样` : `种子经 SHA-256 展开为随机流，对参与名单（按楼层排序）做 Fisher-Yates 洗牌`}，取前 ${r.count} 名。点下面按钮可当场重算核对。</p>
+<p class="muted">随机种子：<span style="word-break:break-all">${esc(r.seed)}</span>${r.seed_commitment ? `<br>种子哈希（设置自动开奖时已公布）：<span style="word-break:break-all">${esc(r.seed_commitment)}</span>` : ""}${r.drand_round ? `<br>drand 公共随机信标：第 ${r.drand_round} 轮，随机数 <span style="word-break:break-all">${esc(r.drand_randomness)}</span>（开奖时取自 <a href="https://api.drand.sh/public/${r.drand_round}" target="_blank">drand 官网</a>，开奖前全世界都不知道，实际洗牌种子 = SHA-256(种子 + 信标随机数)）` : (r.drand_ok === false ? `<br>本次开奖时 drand 信标不可用，已降级为纯种子开奖（种子哈希开奖前已公布，仍可验证）。` : "")}${r.participants_hash ? `<br>参与名单哈希：<span style="word-break:break-all">${esc(r.participants_hash)}</span>（名单被改动哈希就会变）<br>开奖规则哈希：<span style="word-break:break-all">${esc(r.rules_hash || "")}</span>` : ""}<br>算法：${r.opts.weighted ? `权重抽奖（权重 = 1 + 回复点赞数），种子经 SHA-256 展开为随机流做加权抽样` : `种子经 SHA-256 展开为随机流，对参与名单（按楼层排序）做 Fisher-Yates 洗牌`}，取前 ${r.count} 名。点下面按钮可当场重算核对。</p>
 <button class="btn ghost" onclick="verifyDraw(this)">一键验证开奖结果</button>
 <p id="verifyMsg" class="muted"></p>
 <script>
