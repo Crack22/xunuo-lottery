@@ -1127,6 +1127,11 @@ async function handleFollow(env, req) {
   const following = !list.includes(me);
   list = following ? [...list, me].slice(0, 500) : list.filter((u) => u !== me);
   await env.LOTTERY_KV.put(key, JSON.stringify(list));
+  const mySettings = await getSettings(env, session.username);
+  const hosts = new Set(mySettings.follow_hosts || []);
+  if (following) hosts.add(host); else hosts.delete(host);
+  mySettings.follow_hosts = [...hosts].slice(0, 100);
+  await env.LOTTERY_KV.put("settings:" + session.username.toLowerCase(), JSON.stringify(mySettings));
   return json({ ok: true, following });
 }
 async function notifyFollowers(env, host, text) {
@@ -1755,6 +1760,7 @@ async function handleSettings(env, req) {
     if (body.cf_kv_ns !== undefined && String(body.cf_kv_ns).trim()) {
       settings.cf_kv_ns = String(body.cf_kv_ns).trim().slice(0, 64);
     }
+    if (prevTg.follow_hosts) settings.follow_hosts = prevTg.follow_hosts;
     if (prevTg.blacklist_public) settings.blacklist_public = true;
     if (body.blacklist_public !== undefined) settings.blacklist_public = !!body.blacklist_public;
     if (prevTg.pool_on_cf) settings.pool_on_cf = true;
@@ -1931,7 +1937,8 @@ input:focus{outline:none;border-color:#c9a86a}
 table{width:100%;border-collapse:collapse;font-size:14px}
 td,th{padding:8px 6px;border-bottom:1px solid #222;text-align:left;vertical-align:middle}
 th{color:#999;font-weight:500}
-.avatar{width:26px;height:26px;border-radius:50%;vertical-align:middle;margin-right:8px}
+.avatar{width:26px;height:26px;border-radius:50%;vertical-align:middle;margin-right:8px;border:1px solid #3a3a3a}
+.avatarWall img{border:1px solid #3a3a3a}
 .winner{font-size:17px;padding:10px 0;border-bottom:1px solid #222}
 .winner .floor{color:#c9a86a;font-weight:700;margin-right:10px}
 textarea{width:100%;background:#0d0d0d;border:1px solid #333;border-radius:8px;color:#ddd;padding:10px;font-size:13px;min-height:110px}
@@ -2036,6 +2043,28 @@ function page(title, inner, og) {
 <meta name="theme-color" content="#0a0a0a">
 <meta name="apple-mobile-web-app-capable" content="yes">
 <meta name="apple-mobile-web-app-title" content="許諾抽奖"><script>try{var _t=localStorage.getItem('lottery-theme');if(_t==='light'||(!_t&&matchMedia('(prefers-color-scheme: light)').matches))document.documentElement.classList.add('light')}catch(e){}</script><style>${CSS}</style></head><body><div class="wrap"><div id="skeleton" style="height:120px;border-radius:14px;background:linear-gradient(100deg,#161616 40%,#222 50%,#161616 60%);background-size:200% 100%;animation:sk 1.2s infinite"></div><style>@keyframes sk{to{background-position:-200% 0}}</style>${inner}</div><script>document.getElementById('skeleton')?.remove();
+window.toast=function(msg){
+  const t=document.createElement('div');
+  t.textContent=msg;
+  t.style.cssText='position:fixed;left:50%;bottom:90px;transform:translateX(-50%);background:#1c1c1c;color:#c9a86a;border:1px solid #c9a86a;padding:10px 20px;border-radius:999px;z-index:999;font-size:14px';
+  document.body.appendChild(t);
+  setTimeout(()=>t.remove(),1800);
+};
+document.addEventListener('click',function(e){
+  const b=e.target.closest('button');
+  if(b&&b.textContent.includes('复制'))setTimeout(()=>toast('已复制'),50);
+});
+fetch('/api/notify-count').then(r=>r.json()).then(d=>{
+  if(d.ok&&d.unread>0){
+    document.title='('+d.unread+') '+document.title;
+    document.querySelectorAll('.nav a').forEach(a=>{
+      if(a.getAttribute('href')==='/notifications'){
+        a.innerHTML='通知 <span style="background:#c9a86a;color:#000;border-radius:999px;padding:0 7px;font-size:12px;font-weight:700">'+d.unread+'</span>';
+      }
+    });
+  }
+}).catch(()=>{});
+
 try{
   document.querySelectorAll('.card > b').forEach(function(b,i){
     b.style.cursor='pointer';b.title='点击折叠/展开';
@@ -2053,10 +2082,18 @@ try{
 function toggleTheme(){
   var light=document.documentElement.classList.toggle('light');
   try{localStorage.setItem('lottery-theme',light?'light':'dark')}catch(e){}
-  document.querySelectorAll('.themeBtn').forEach(function(b){b.textContent=light?'深色':'浅色'});
+  document.querySelectorAll('.themeBtn:not(.soundBtn)').forEach(function(b){b.textContent=light?'深色':'浅色'});
 }
-document.querySelectorAll('.themeBtn').forEach(function(b){
+document.querySelectorAll('.themeBtn:not(.soundBtn)').forEach(function(b){
   b.textContent=document.documentElement.classList.contains('light')?'深色':'浅色';
+});
+function toggleSound(btn){
+  const off=localStorage.getItem('lottery-sound')==='off';
+  localStorage.setItem('lottery-sound',off?'on':'off');
+  btn.textContent=off?'音效开':'音效关';
+}
+document.querySelectorAll('.soundBtn').forEach(function(b){
+  b.textContent=localStorage.getItem('lottery-sound')==='off'?'音效关':'音效开';
 });
 // 倒计时：页面上所有 .countdown[data-at] 每秒刷新
 (function(){
@@ -2072,6 +2109,19 @@ document.querySelectorAll('.themeBtn').forEach(function(b){
 })();
 // 开奖动画：名单滚动逐个揭晓 + 彩带。participants/winners 为 [{floor,username,avatar,tier?}]
 window.playDrawAnimation=function(participants,winners,done){
+  const soundOn=localStorage.getItem('lottery-sound')!=='off';
+  if(soundOn){
+    try{
+      const ac=new (window.AudioContext||window.webkitAudioContext)();
+      [523,659,784].forEach((f,i)=>{
+        const o=ac.createOscillator(),g=ac.createGain();
+        o.frequency.value=f;o.connect(g);g.connect(ac.destination);
+        g.gain.setValueAtTime(.12,ac.currentTime+i*.15);
+        g.gain.exponentialRampToValueAtTime(.001,ac.currentTime+i*.15+.4);
+        o.start(ac.currentTime+i*.15);o.stop(ac.currentTime+i*.15+.45);
+      });
+    }catch(e){}
+  }
   var overlay=document.createElement('div');overlay.id='drawOverlay';
   overlay.innerHTML='<div class="muted" style="letter-spacing:4px">開 獎 中</div>'+
     '<div class="rollName" id="rollName">…</div><div class="rollFloor" id="rollFloor"></div>'+
@@ -2152,7 +2202,7 @@ function navHtml(active, right = "") {
     ["notify", "/notifications", "通知"],
   ];
   return `<div class="nav">${items.map(([k, href, label]) =>
-    `<a href="${href}"${k === active ? ' class="active"' : ""}>${label}</a>`).join("")}<span class="spacer"></span>${right}<button class="themeBtn" onclick="toggleTheme()">浅色</button></div>`;
+    `<a href="${href}"${k === active ? ' class="active"' : ""}>${label}</a>`).join("")}<span class="spacer"></span>${right}<button class="themeBtn soundBtn" onclick="toggleSound(this)">音效开</button><button class="themeBtn" onclick="toggleTheme()">浅色</button></div>`;
 }
 function userNav(session) {
   return session
@@ -2187,7 +2237,7 @@ ${banner}
         <button class="btn ghost" id="packCopyBtn" style="margin:0;padding:10px 16px">一键复制发帖整包</button>
       </div>
     </div>
-    <label>帖子链接</label>
+    <label>帖子链接 <span style="color:#c9a86a">*</span></label>
     <input type="text" id="topic" placeholder="https://forum.example.com/t/topic/22">
     <label>奖品说明（选填，公开显示，比如：某站月付 CDK 一枚）</label>
     <input type="text" id="prizeDesc" placeholder="参与者能看到抽的是什么">
@@ -2735,6 +2785,13 @@ $('listCard').innerHTML=winnersHtml+altHint+(d.seed_commitment?'<p class="muted"
     d.participants.map(p=>'<tr><td>#'+p.floor+'</td><td>'+(p.avatar?'<img class="avatar" src="'+p.avatar+'">':'')+'@'+escapeHtml(p.username)+'</td><td class="muted">'+escapeHtml(p.excerpt)+'</td><td class="muted">'+fmtTime(p.created_at)+'</td></tr>').join('')+'</table>';
 };
 function confirmSummary(action){
+  if(!$('topic').value.trim()){$('topic').focus();$('topic').scrollIntoView({behavior:'smooth',block:'center'});$('msg').innerHTML='<span class="err">先填帖子链接。</span>';return false;}
+  const ps0=prizeSettings();
+  if(ps0.use_pool&&window._poolCats){
+    const cat=window._poolCats.find(c=>c.name===(ps0.pool_category||'默认库存'));
+    const need=ps0.tiers?ps0.tiers.reduce((n,t)=>n+t.count,0):(parseInt($('count').value)||1);
+    if(cat&&cat.count<need&&!confirm('奖品池「'+cat.name+'」只有 '+cat.count+' 份，不够 '+need+' 位中奖人，继续吗？'))return false;
+  }
   const o=opts();const ps=prizeSettings();
   const lines=[action+'确认：',
     '帖子：'+($('topic').value.trim()||'（没填）'),
@@ -3060,7 +3117,15 @@ function copyReplyTemplate(btn){
 </div>
 <div class="card"><b>中奖头像墙</b><div class="avatarWall">${r.winners.filter((w) => w.avatar).map((w) => `<a href="/u/${encodeURIComponent(w.username)}"><img src="${esc(w.avatar)}" title="#${w.floor} @${esc(w.username)}" alt="@${esc(w.username)}" style="width:56px;height:56px"></a>`).join("")}</div>
 ${(r.predict_hits || []).length ? `<p>预测命中：${r.predict_hits.map((x) => `@${esc(x.username)}（#${x.floor} 楼）`).join("、")}</p>` : ""}
-<p class="muted">短链：<a href="/s/${r.id}">${esc(SITE.replace("https://", ""))}/s/${r.id}</a></p></div>
+<p class="muted">短链：<a href="/s/${r.id}">${esc(SITE.replace("https://", ""))}/s/${r.id}</a>
+<button class="btn ghost" onclick="copyAllResult(this)">一键复制全部（名单+短链+公布文案）</button></p>
+<script>
+function copyAllResult(btn){
+  const text=${JSON.stringify(["🎉 中奖名单", ...r.winners.map((w, i) => (i + 1) + ". #" + w.floor + " @" + w.username), "", "结果链接：" + SITE + "/s/" + r.id, "", announceText(r)].join(String.fromCharCode(10))).replace(/</g, "\u003c")};
+  navigator.clipboard.writeText(text);
+  btn.textContent='已复制全部';
+}
+</script></div>
 ${(r.backups || []).length || (r.winner_history || []).length ? `<div class="card"><b>替补名单与顺延记录</b>
 <p class="muted">替补顺序开奖时由随机洗牌定好。中奖人被作废（原因公开）或过期未领取时，替补按顺序顶上，奖品转给替补，领取期限重新计时。顺延方式：${r.backup_mode === "manual" ? "楼主手动确认" : "过期自动顺延"}。</p>
 ${(r.backups || []).map((b, i) => `<div class="winner"><span class="floor">#${b.floor}</span>${b.avatar ? `<img class="avatar" src="${esc(b.avatar)}">` : ""}@${esc(b.username)} <span class="muted">替补${i + 1}${b.tier ? ` · ${esc(b.tier)}` : ""} · ${b.status === "promoted" ? `已顶上（替 @${esc(b.for_username || "")}）` : "等待中"}</span></div>`).join("")}
@@ -3553,7 +3618,28 @@ ${navHtml("join")}
     </svg>`;
   })()}
   <div class="avatarWall" id="avatarWall">${wall}</div>
-  <input type="text" id="partSearch" placeholder="搜索用户名，找找自己在不在" style="margin:8px 0">
+  <div class="row">
+    <div><input type="text" id="partSearch" placeholder="搜索用户名，找找自己在不在"></div>
+    <div><input type="number" id="floorJump" placeholder="输入楼层号定位"></div>
+  </div>
+  <p><button class="btn ghost" onclick="makePartImage()">生成参与名单图片</button></p>
+<script>
+document.getElementById('floorJump').addEventListener('change',function(){
+  const f=parseInt(this.value);
+  const row=[...document.querySelectorAll('.partRow')].find(r=>r.textContent.includes('#'+f));
+  if(row){row.scrollIntoView({behavior:'smooth',block:'center'});row.style.background='#2a2416';setTimeout(()=>row.style.background='',2000);}
+});
+function makePartImage(){
+  const rows=[...document.querySelectorAll('.partRow')].slice(0,60);
+  const c=document.createElement('canvas');c.width=800;c.height=120+rows.length*44;
+  const x=c.getContext('2d');
+  x.fillStyle='#0a0a0a';x.fillRect(0,0,c.width,c.height);
+  x.fillStyle='#c9a86a';x.font='700 34px sans-serif';x.fillText('許諾抽奖 · 参与名单',40,60);
+  x.font='24px sans-serif';
+  rows.forEach((r,i)=>{x.fillStyle='#eee';x.fillText(r.textContent.trim().slice(0,40),40,120+i*44);});
+  const a=document.createElement('a');a.href=c.toDataURL('image/png');a.download='参与名单.png';a.click();
+}
+</script>
   <table><tr><th>楼层</th><th>用户</th><th>回复</th></tr><tbody id="participantRows">${rows}</tbody></table>
 </div>
 <script>
@@ -3627,7 +3713,16 @@ lastLabel = label;
 <div class="card">
 <div><a href="${esc(a.topic_url)}" target="_blank"><b>${esc(a.topic_title)}</b></a></div>
   ${a.prize_desc ? `<p>奖品：<span class="prizeDesc">${esc(a.prize_desc)}</span></p>` : ""}
-  <p class="muted">楼主 @${esc(a.op)}${reputationOf(records, a.op) !== null ? `（信誉分 ${reputationOf(records, a.op)}）` : ""} · ${progress}${timeText} · ${tierText}${prob !== null ? ` · 当前中奖概率约 ${prob}%` : ""}${a.keyword ? ` · 回复需含关键词「${esc(a.keyword)}」` : ""}</p>
+  <p class="muted">楼主 @${esc(a.op)}${reputationOf(records, a.op) !== null ? `（信誉分 ${reputationOf(records, a.op)}）` : ""} <a href="#" onclick="subscribeHost('${esc(a.op)}',this);return false">订阅楼主</a> · ${progress}${(() => {
+      const hist = a.history || [];
+      if (!a.threshold || hist.length < 2 || a.current >= a.threshold) return "";
+      const first = hist[0], last = hist[hist.length - 1];
+      const hours = (Date.parse(last.t) - Date.parse(first.t)) / 3600000;
+      if (hours <= 0 || last.c <= first.c) return "";
+      const rate = (last.c - first.c) / hours;
+      const eta = (a.threshold - a.current) / rate;
+      return eta < 1 ? " · 预计 1 小时内满人" : ` · 预计约 ${Math.round(eta)} 小时满人`;
+    })()}${timeText} · ${tierText}${prob !== null ? ` · 当前中奖概率约 ${prob}%` : ""}${a.keyword ? ` · 回复需含关键词「${esc(a.keyword)}」` : ""}</p>
   ${bar}
   <p class="muted">设置于 ${esc(fmtBJ(a.created_at))}${a.seed_commitment ? ` · 随机种子哈希 ${esc(a.seed_commitment.slice(0, 12))}…` : ""} · <a href="${esc(a.topic_url)}" target="_blank">去论坛原帖参与</a> · <a href="/join/${a.topic_id}">查看参与名单</a> · <a href="/screen/${a.topic_id}" target="_blank">大屏模式</a></p>
 </div>`;
@@ -3639,6 +3734,13 @@ ${navHtml("join")}
 <p class="muted">排序：<a href="/join"${sort === "remain" ? ' style="color:#c9a86a;font-weight:700"' : ""}>快满的在前</a> / <a href="/join?sort=time"${sort === "time" ? ' style="color:#c9a86a;font-weight:700"' : ""}>开奖时间在前</a></p>
 <p class="muted">点标题去论坛原帖回复即可参与（每人只算一次${autos.some((a) => a.keyword) ? "，标了关键词的帖子回复要包含关键词才有效" : ""}）。满人后系统自动开奖，一般几分钟内，最多 2 小时。${total > autos.length ? `共 ${total} 个正在进行，只显示最近设置的 ${autos.length} 个。` : ""}</p>
 <div class="cardGrid">${rows}</div>
+<script>
+async function subscribeHost(host,el){
+  const d=await (await fetch('/api/follow',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({host})})).json();
+  el.textContent=d.ok?(d.following?'已订阅 ✓':'订阅楼主'):(d.error||'订阅失败');
+  if(window.toast)toast(d.ok?(d.following?'已订阅，TA 开新抽奖站内通知你':'已取消订阅'):(d.error||'订阅失败'));
+}
+</script>
 <script>
 try{var y=sessionStorage.getItem('joinScroll');if(y){scrollTo(0,parseInt(y));sessionStorage.removeItem('joinScroll');}}catch(e){}
 setInterval(function(){
@@ -3706,6 +3808,12 @@ function panelPage(session, { draws, won, autos, stats, settings, poolCount, poo
   const totalWinners = draws.reduce((s, r) => s + r.count, 0);
   const totalParticipants = draws.reduce((s, r) => s + r.participants_count, 0);
   const expiredCount = stats.unclaimed.filter((e) => unclaimedExpired(e)).length;
+  const overview = `<div class="card"><div class="row">
+    <div><div style="font-size:24px;color:#c9a86a;font-weight:700">${autos.length}</div><div class="muted">待自动开奖</div></div>
+    <div><div style="font-size:24px;color:#c9a86a;font-weight:700">${stats.unclaimed.length}</div><div class="muted">未领奖品</div></div>
+    <div><div style="font-size:24px;color:#c9a86a;font-weight:700">${poolCount}</div><div class="muted">奖品池库存</div></div>
+    <div><div style="font-size:24px;color:#c9a86a;font-weight:700">${(settings.follow_hosts || []).length}</div><div class="muted">我的订阅</div></div>
+  </div>${(settings.follow_hosts || []).length ? `<p class="muted" style="margin-top:8px">已订阅楼主：${settings.follow_hosts.map((h) => `<a href="/u/${encodeURIComponent(h)}">@${esc(h)}</a>`).join("、")}（TA 开新抽奖时站内通知+TG 推送）</p>` : ""}</div>`;
   const autoRows = autos.length ? autos.map((a) => {
     const tierText = a.tiers?.length
       ? a.tiers.map((t) => `${esc(t.name)} ${t.count} 人`).join(" · ")
@@ -3743,6 +3851,7 @@ function panelPage(session, { draws, won, autos, stats, settings, poolCount, poo
 <h1>抽奖<span class="gold">面板</span></h1>
 <div class="sub">你的抽奖、待开奖、中奖和设置都在这一页。</div>
 ${navHtml("panel", userNav(session))}
+${overview}
 <div class="stats">
   <div class="stat"><b>${draws.length}</b><span>我开启的抽奖</span></div>
   <div class="stat"><b>${totalParticipants}</b><span>累计参与人数</span></div>
@@ -4163,7 +4272,7 @@ const timer=setInterval(()=>{i=(i+1)%Math.max(lines.length,1);roll.textContent=l
 setTimeout(()=>{clearInterval(timer);roll.style.display='none';document.getElementById('all').style.display='block';},Math.min(6000,1500+lines.length*700));
 </script>`);
 }
-function userPage(uname, records) {
+function userPage(uname, records, followers = 0) {
   const me = uname.toLowerCase();
   const hosted = records.filter((r) => r.drawn_by.toLowerCase() === me);
   const won = records.filter((r) => (r.winners || []).some((w) => w.username.toLowerCase() === me));
@@ -4206,6 +4315,7 @@ async function followHost(btn){
   <div class="stat"><b>${voidCount}</b><span>作废中奖人次数</span></div>
   <div class="stat"><b>${won.length}</b><span>自己中奖次数</span></div>
   <div class="stat"><b>${reputationOf(records, uname) ?? "-"}</b><span>楼主信誉分</span></div>
+  <div class="stat"><b>${followers}</b><span>订阅者</span></div>
 </div>
 <p class="muted">参与过 ${participated.length} 次抽奖，中奖率 ${participated.length ? Math.round(won.length / participated.length * 100) : 0}%。</p>
 <div class="cardGrid">${rows}</div>`, {
@@ -4250,7 +4360,52 @@ ${navHtml("stats")}
 </div>
 <div class="cols">
 <div class="col">
-   <div class="card"><b>本周周报</b>
+   <div class="card"><b>每日参与趋势（近 14 天）</b>
+  ${(() => {
+    const days = Array.from({ length: 14 }, (_, i) => {
+      const d = new Date(Date.now() - (13 - i) * 86400000);
+      const key = d.toISOString().slice(0, 10);
+      const n = records.filter((r) => r.created_at.slice(0, 10) === key)
+        .reduce((sum, r) => sum + (r.participants_count || 0), 0);
+      return { key: key.slice(5), n };
+    });
+    const max = Math.max(...days.map((d) => d.n), 1);
+    const pts = days.map((d, i) => `${(i / 13 * 560 + 20).toFixed(1)},${(90 - d.n / max * 70).toFixed(1)}`).join(" ");
+    return `<svg viewBox="0 0 600 100" style="width:100%;max-width:600px;height:80px;display:block"><polyline points="${pts}" fill="none" stroke="#c9a86a" stroke-width="2.5"/>${days.map((d, i) => `<circle cx="${(i / 13 * 560 + 20).toFixed(1)}" cy="${(90 - d.n / max * 70).toFixed(1)}" r="3" fill="#c9a86a"><title>${d.key} · ${d.n} 人次</title></circle>`).join("")}</svg>`;
+  })()}
+  </div>
+  <div class="card"><b>楼主平均中奖率</b>
+  ${[...new Set(records.map((r) => r.drawn_by))].map((h) => {
+    const mine = records.filter((r) => r.drawn_by === h);
+    const parts = mine.reduce((n, r) => n + (r.participants_count || 0), 0);
+    const wins = mine.reduce((n, r) => n + (r.winners || []).length, 0);
+    return [h, parts ? Math.round(wins / parts * 100) : 0, mine.length];
+  }).sort((a, b) => b[1] - a[1]).slice(0, 10).map(([h, rate, n], i) => `<div class="winner"><span class="floor">${i + 1}</span>@${esc(h)} <span class="muted">平均中奖率 ${rate}% · 开奖 ${n} 次</span></div>`).join("") || `<p class="muted">暂无数据</p>`}
+  </div>
+  <div class="card"><b>热门奖品</b>
+  ${(() => {
+    const freq = new Map();
+    for (const r of records) {
+      const desc = (r.prize_desc || "").trim();
+      if (desc) freq.set(desc, (freq.get(desc) || 0) + 1);
+    }
+    const top = [...freq.entries()].sort((a, b) => b[1] - a[1]).slice(0, 10);
+    return top.length ? top.map(([d, n]) => `<span style="display:inline-block;margin:4px;padding:6px 14px;border:1px solid #c9a86a;border-radius:999px;color:#c9a86a;font-size:${13 + Math.min(n * 2, 10)}px">${esc(d)} ×${n}</span>`).join("") : `<p class="muted">暂无数据</p>`;
+  })()}
+  </div>
+  <div class="card"><b>参与者活跃时段</b>
+  ${(() => {
+    const hours = Array(24).fill(0);
+    for (const r of records) for (const p of r.participants || []) {
+      if (p.created_at) hours[new Date(p.created_at).getUTCHours() + 8 >= 24 ? new Date(p.created_at).getUTCHours() - 16 : new Date(p.created_at).getUTCHours() + 8]++;
+    }
+    const max = Math.max(...hours, 1);
+    const best = hours.indexOf(max);
+    return `<p class="muted">最活跃时段：北京时间 ${best}:00-${best + 1}:00（${max} 人次），楼主选这个时间开奖参与最多。</p>` +
+      hours.map((n, h) => n ? `<div class="winner"><span class="floor">${h}时</span><span style="display:inline-block;height:10px;background:#c9a86a;border-radius:5px;width:${Math.round(n / max * 180)}px"></span> <span class="muted">${n}</span></div>` : "").join("");
+  })()}
+  </div>
+  <div class="card"><b>本周周报</b>
   ${(() => {
     const week = records.filter((r) => Date.now() - Date.parse(r.created_at) < 7 * 86400000);
     const parts = week.reduce((n, r) => n + (r.participants_count || 0), 0);
@@ -4461,10 +4616,18 @@ export default {
       if (path.startsWith("/u/")) {
         const uname = decodeURIComponent(path.slice(3)).slice(0, 60);
         if (!uname) return html(page("不存在", `<div class="card"><p>用户不存在。</p></div>`), 404);
-        return html(userPage(uname, await listDrawRecords(env, 100)));
+        const followRaw = await env.LOTTERY_KV.get("follow:" + uname.toLowerCase());
+        return html(userPage(uname, await listDrawRecords(env, 100), followRaw ? JSON.parse(followRaw).length : 0));
       }
       if (path === "/stats") return html(statsPage(await listDrawRecords(env, 100)));
       if (path === "/notifications") return handleNotifications(env, req);
+      if (path === "/api/notify-count") {
+        const session = await getSession(env, req);
+        if (!session) return json({ ok: true, unread: 0 });
+        const raw = await env.LOTTERY_KV.get("notify:" + session.username.toLowerCase());
+        const list = raw ? JSON.parse(raw) : [];
+        return json({ ok: true, unread: list.filter((n) => !n.read).length });
+      }
       if (path.startsWith("/s/")) {
         const sid = path.slice(3).replace(/[^a-zA-Z0-9]/g, "");
         return new Response(null, { status: 302, headers: { Location: "/r/" + sid } });
