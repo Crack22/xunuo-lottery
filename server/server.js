@@ -8,6 +8,7 @@ import { createServer } from "node:http";
 import { DatabaseSync } from "node:sqlite";
 import { createHash, createHmac, randomBytes, createCipheriv, createDecipheriv, timingSafeEqual } from "node:crypto";
 import { getOidc, getJwks } from "./oidc.js";
+import { validateWebhookUrl, sendWebhook } from "./webhook.js";
 
 const PORT = Number(process.env.PORT || 3000);
 const SITE = process.env.SITE || `http://localhost:${PORT}`;
@@ -187,12 +188,8 @@ async function pushExternal(username, event, text) {
         signal: AbortSignal.timeout(5000),
       }).catch(() => {});
     }
-    if (s.webhook && /^https:\/\//.test(s.webhook)) {
-      fetch(s.webhook, {
-        method: "POST", headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({ event, text, site: SITE }),
-        signal: AbortSignal.timeout(5000),
-      }).catch(() => {});
+    if (s.webhook) {
+      sendWebhook(s.webhook, { event, text, site: SITE }).catch(() => {});
     }
   } catch {}
 }
@@ -1690,7 +1687,7 @@ const server = createServer(async (req, res) => {
       if (body.pool_warn !== undefined) s.pool_warn = clampInt(body.pool_warn, 0, 1000);
       if (body.webhook !== undefined) {
         const hook = String(body.webhook || "").trim();
-        if (hook && !/^https:\/\//.test(hook)) return json(res, { ok: false, error: "Webhook 必须是 https 地址" }, 400);
+        if (hook) await validateWebhookUrl(hook);
         s.webhook = hook;
       }
       if (body.tg_token) s.tg_token_enc = encrypt(String(body.tg_token).trim());
