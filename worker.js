@@ -2560,9 +2560,27 @@ function badgeSvg({ title, line1, line2, pct }) {
   <text x="616" y="64" text-anchor="end" font-family="-apple-system,'PingFang SC','Microsoft YaHei',sans-serif" font-size="16" fill="#c9a86a">${esc(line2)}</text>${bar}
 </svg>`;
 }
+const badgeCheckMem = new Map();
 async function handleBadge(env, topicId) {
   const headers = { "Content-Type": "image/svg+xml; charset=utf-8", "Cache-Control": "public, max-age=60" };
-  const autoRaw = await env.LOTTERY_KV.get("auto:" + topicId);
+  let autoRaw = await env.LOTTERY_KV.get("auto:" + topicId);
+  if (autoRaw) {
+    // 看图时实时查：数据超过 60 秒没更新就当场查一遍论坛
+    // （顺带可能触发已满/到点的自动开奖），图上数字基本实时。
+    const stale = (() => {
+      try {
+        const a0 = JSON.parse(autoRaw);
+        return !a0.last_checked_at || Date.now() - Date.parse(a0.last_checked_at) > 60000;
+      } catch { return false; }
+    })();
+    // 人数没变时不写 KV，last_checked_at 会一直旧；再加一层内存节流防刷
+    const memKey = "badge:" + topicId;
+    if (stale && Date.now() - (badgeCheckMem.get(memKey) || 0) > 60000) {
+      badgeCheckMem.set(memKey, Date.now());
+      try { await maybeAutoDraw(env, JSON.parse(autoRaw)); } catch {}
+      autoRaw = await env.LOTTERY_KV.get("auto:" + topicId);
+    }
+  }
   if (autoRaw) {
     const a = JSON.parse(autoRaw);
     const tierText = a.tiers?.length
