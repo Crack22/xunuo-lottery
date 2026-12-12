@@ -679,8 +679,32 @@ async function mergeRecentWinners(env, session, opts, n) {
 }
 // 奖品池：楼主预存奖品，开奖时自动按顺序发放（加密存储）
 // 按奖品分类单独库存：{ 分类名: [奖品...] }；旧版纯数组自动归入「默认库存」
+async function poolStorage(env, username) {
+  const settings = await getSettings(env, username).catch(() => ({}));
+  if (settings.pool_on_cf && cfCfgOf(settings)) return { settings, onCf: true };
+  return { settings, onCf: false };
+}
+async function readPoolRaw(env, username) {
+  const { settings, onCf } = await poolStorage(env, username);
+  if (onCf) {
+    const r = await cfKv(env, settings, "GET", "xunuo-lottery-pool:" + username.toLowerCase());
+    if (r.status === 404) return null;
+    if (!r.ok) throw new Error("读取你自己 CF 里的奖品池失败（" + r.status + "），检查 CF Token 和 KV 配置");
+    return await r.text();
+  }
+  return env.LOTTERY_KV.get("pool:" + username.toLowerCase());
+}
+async function writePoolRaw(env, username, raw) {
+  const { settings, onCf } = await poolStorage(env, username);
+  if (onCf) {
+    const r = await cfKv(env, settings, "PUT", "xunuo-lottery-pool:" + username.toLowerCase(), raw);
+    if (!r.ok) throw new Error("写入你自己 CF 里的奖品池失败（" + r.status + "），检查 CF Token 权限");
+    return;
+  }
+  await env.LOTTERY_KV.put("pool:" + username.toLowerCase(), raw);
+}
 async function getPoolCats(env, username) {
-  const raw = await env.LOTTERY_KV.get("pool:" + username.toLowerCase());
+  const raw = await readPoolRaw(env, username);
   if (!raw) return {};
   try {
     const data = JSON.parse(await decryptText(env.SESSION_SECRET, raw));
@@ -689,7 +713,7 @@ async function getPoolCats(env, username) {
   } catch { return {}; }
 }
 async function putPoolCats(env, username, cats) {
-  await env.LOTTERY_KV.put("pool:" + username.toLowerCase(),
+  await writePoolRaw(env, username,
     await encryptText(env.SESSION_SECRET, JSON.stringify(cats)));
 }
 function poolTotal(cats) {
@@ -1631,6 +1655,11 @@ async function handleSettings(env, req) {
     if (body.cf_kv_ns !== undefined && String(body.cf_kv_ns).trim()) {
       settings.cf_kv_ns = String(body.cf_kv_ns).trim().slice(0, 64);
     }
+    if (prevTg.pool_on_cf) settings.pool_on_cf = true;
+    if (body.pool_on_cf !== undefined) settings.pool_on_cf = !!body.pool_on_cf;
+    if (settings.pool_on_cf && !cfCfgOf(settings)) {
+      return json({ ok: false, error: "奖品池存自己 CF 前，先填好 CF API Token、Account ID 和 KV Namespace ID" }, 400);
+    }
     if (prevTg.check_interval_min) settings.check_interval_min = prevTg.check_interval_min;
     if (body.check_interval_min !== undefined) {
       settings.check_interval_min = [1, 2, 5, 10, 30, 60].includes(parseInt(body.check_interval_min, 10))
@@ -1645,7 +1674,32 @@ async function handleSettings(env, req) {
     const prev = await getSettings(env, session.username);
     if (Array.isArray(prev.templates)) settings.templates = prev.templates;
   }
+  const prevSettings = await getSettings(env, session.username);
   await env.LOTTERY_KV.put("settings:" + session.username.toLowerCase(), JSON.stringify(settings));
+  // 奖品池存储位置切换时自动迁移（加密数据原样搬运）
+  if (!!prevSettings.pool_on_cf !== !!settings.pool_on_cf) {
+    try {
+      if (settings.pool_on_cf) {
+        const raw = await env.LOTTERY_KV.get("pool:" + session.username.toLowerCase());
+        if (raw) {
+          const r = await cfKv(env, settings, "PUT", "xunuo-lottery-pool:" + session.username.toLowerCase(), raw);
+          if (!r.ok) throw new Error("迁移到你的 CF 失败（" + r.status + "）");
+          await env.LOTTERY_KV.delete("pool:" + session.username.toLowerCase());
+        }
+      } else if (cfCfgOf(prevSettings)) {
+        const r = await cfKv(env, prevSettings, "GET", "xunuo-lottery-pool:" + session.username.toLowerCase());
+        if (r.ok) {
+          await env.LOTTERY_KV.put("pool:" + session.username.toLowerCase(), await r.text());
+          await cfKv(env, prevSettings, "DELETE", "xunuo-lottery-pool:" + session.username.toLowerCase()).catch(() => {});
+        }
+      }
+    } catch (e) {
+      // 迁移失败回滚开关，避免奖品池读不到
+      settings.pool_on_cf = !!prevSettings.pool_on_cf;
+      await env.LOTTERY_KV.put("settings:" + session.username.toLowerCase(), JSON.stringify(settings));
+      return json({ ok: false, error: e.message || "奖品池迁移失败，开关已回滚" }, 500);
+    }
+  }
   const { tg_token_enc, cf_token_enc, ...safeSettings } = settings;
   return json({ ok: true, settings: { ...safeSettings, tg_configured: !!tg_token_enc, cf_configured: !!cf_token_enc } });
 }
@@ -3578,6 +3632,7 @@ ${navHtml("panel", userNav(session))}
     <select id="checkInterval" style="width:100%;background:#0d0d0d;border:1px solid #333;border-radius:8px;color:#fff;padding:11px 12px;font-size:15px">
       ${[1, 2, 5, 10, 30, 60].map((m) => `<option value="${m}"${(settings.check_interval_min || 1) === m ? " selected" : ""}>每 ${m} 分钟检查一次</option>`).join("")}
     </select>
+    <label style="display:block;margin:12px 0"><input type="checkbox" id="poolOnCf"${settings.pool_on_cf ? " checked" : ""}> 奖品池也存我自己的 CF（加密数据存你自己的 KV，不占本站额度；切换时自动迁移）</label>
     <button class="btn ghost" id="cfTestBtn">测试 Cloudflare 连接</button>
     <p id="cfMsg" class="muted"></p>
     <label>Webhook 通知地址（选填，https；自动开奖完成、奖品被领取、替补顺延时 POST JSON 通知）</label>
@@ -3658,7 +3713,8 @@ $('saveBlacklistBtn').onclick=async()=>{
     cf_token:document.getElementById('cfToken')?.value.trim()||'',
     cf_account_id:document.getElementById('cfAccountId')?.value.trim()||'',
     cf_kv_ns:document.getElementById('cfKvNs')?.value.trim()||'',
-    check_interval_min:parseInt(document.getElementById('checkInterval')?.value)||1};
+    check_interval_min:parseInt(document.getElementById('checkInterval')?.value)||1,
+    pool_on_cf:!!document.getElementById('poolOnCf')?.checked};
   const d=await (await fetch('/api/settings',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify(body)})).json();
   $('settingsMsg').innerHTML=d.ok?'<span class="ok">已保存，黑名单和 Webhook 立即生效。</span>':'<span class="err">'+escapeHtml(d.error||'保存失败')+'</span>';
 };
