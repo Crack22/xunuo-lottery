@@ -917,11 +917,15 @@ async function createDrawInner(env, { topicId, topic, op, drawnBy, count, partic
   const useSeed = seed || newSeed();
   // drand 信标随机数与种子混合出实际洗牌种子；取不到信标就用原种子
   let drand = null;
-  if (opts.drand_target_round) drand = await fetchDrandRound(opts.drand_target_round);
-  if (!drand) drand = await fetchDrand();
+  if (opts.drand_target_round) {
+    drand = await fetchDrandRound(opts.drand_target_round);
+    if (!drand) throw new Error("drand 目标轮次随机数尚未产生或获取失败，暂停开奖稍后自动重试");
+  } else {
+    drand = await fetchDrand();
+  }
   const effectiveSeed = drand ? await sha256Hex(useSeed + ":" + drand.randomness) : useSeed;
   const participantsHash = await sha256Hex(participants.map((x) => x.floor + "@" + x.username).join(","));
-  const rulesHash = await sha256Hex(JSON.stringify({ keyword: opts.keyword || "", count, tiers: opts.tiers || null, weighted: !!opts.weighted, backup_count: opts.backup_count || 0 }));
+  const rulesHash = await sha256Hex(JSON.stringify(Object.keys(opts).sort().reduce((o, k) => { if (k !== "drand_target_round") o[k] = opts[k]; return o; }, { count })));
   let shuffled = opts.weighted
     ? await seededWeightedOrder(participants, effectiveSeed)
     : await seededShuffle(participants, effectiveSeed);
