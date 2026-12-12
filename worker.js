@@ -2022,7 +2022,7 @@ ${banner}
     <input type="text" id="prizeDesc" placeholder="参与者能看到抽的是什么">
     <div class="row">
       <div><label>中奖人数</label><input type="number" id="count" value="1" min="1" max="100"></div>
-      <div><label>关键词过滤（选填，多个空格分隔，含任意一个即可）</label><input type="text" id="keyword" placeholder="回复里要包含"></div>
+      <div><label>关键词过滤（选填）</label><input type="text" id="keyword" placeholder="回复需含，多个空格分隔"></div>
     </div>
     <div class="checks">
       <label><input type="checkbox" id="excludeOp" checked> 排除楼主</label>
