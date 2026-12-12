@@ -1624,10 +1624,21 @@ async function maybeAutoDraw(env, auto) {
     backupMode: auto.backup_mode || "auto",
   });
   if (auto.prizes_enc) {
-    try {
-      const prizeList = JSON.parse(await decryptText(env.SESSION_SECRET, auto.prizes_enc));
-      await assignPrizes(env, record, prizeList);
-    } catch {}
+    let assigned = false;
+    for (let attempt = 0; attempt < 2 && !assigned; attempt++) {
+      try {
+        const prizeList = JSON.parse(await decryptText(env.SESSION_SECRET, auto.prizes_enc));
+        await assignPrizes(env, record, prizeList);
+        assigned = true;
+      } catch {}
+    }
+    if (!assigned) {
+      // 分配失败不静默：奖品密文留在记录上可恢复，并通知楼主手动处理
+      record.prize_assign_failed = true;
+      record.prizes_enc = auto.prizes_enc;
+      await env.LOTTERY_KV.put("draw:" + record.id, JSON.stringify(record));
+      await notifyUser(env, auto.created_by, "⚠️ 自动开奖奖品分配失败，请到结果页手动填奖品：" + record.topic_title, "/r/" + record.id).catch(() => {});
+    }
   }
   await env.LOTTERY_KV.delete("auto:" + auto.topic_id);
   await autoIndexRemove(env, auto.topic_id);
