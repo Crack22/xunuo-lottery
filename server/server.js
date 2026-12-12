@@ -948,17 +948,25 @@ function drawFormHtml(session) {
 
 // ---------- 路由 ----------
 const rateMap = new Map();
+setInterval(() => {
+  const now = Date.now();
+  for (const [ip, hits] of rateMap) {
+    const live = hits.filter((t) => now - t < 60000);
+    if (live.length) rateMap.set(ip, live); else rateMap.delete(ip);
+  }
+}, 60000).unref();
 const server = createServer(async (req, res) => {
+  const url = new URL(req.url, SITE);
+  const path = url.pathname;
+  // Health probes must not consume user quotas or be blocked by exhausted quotas.
+  if (path === "/health") return json(res, { ok: true });
   const ip = req.socket.remoteAddress || "?";
   const now = Date.now();
   const hits = (rateMap.get(ip) || []).filter((t) => now - t < 60000);
-  if (hits.length >= 120) { res.writeHead(429); return res.end("请求太频繁"); }
+  if (hits.length >= 120) { res.writeHead(429, { "Retry-After": "60" }); return res.end("请求太频繁"); }
   hits.push(now); rateMap.set(ip, hits);
-  const url = new URL(req.url, SITE);
-  const path = url.pathname;
   const session = getSession(req);
   try {
-    if (path === "/health") return json(res, { ok: true });
     if (path === "/login") {
       const nonce = randomBytes(16).toString("hex");
       const state = randomBytes(16).toString("hex");
