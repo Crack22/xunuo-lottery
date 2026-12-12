@@ -2050,19 +2050,12 @@ try{
 }catch(e){}
 </script>
 <script>
-function toggleLang(){
-  const dict={'我要开奖':'Draw','面板':'Panel','可参与的抽奖':'Join','公开抽奖名单':'Results','数据榜':'Stats','我的抽奖':'Mine','通知':'Alerts','浅色':'Light','退出':'Logout','论坛账号登录':'Login'};
-  document.querySelectorAll('.nav a,.themeBtn').forEach(el=>{
-    const t=el.textContent.trim();
-    if(dict[t])el.textContent=dict[t];
-  });
-}
 function toggleTheme(){
   var light=document.documentElement.classList.toggle('light');
   try{localStorage.setItem('lottery-theme',light?'light':'dark')}catch(e){}
-  document.querySelectorAll('.themeBtn:not(.langBtn)').forEach(function(b){b.textContent=light?'深色':'浅色'});
+  document.querySelectorAll('.themeBtn').forEach(function(b){b.textContent=light?'深色':'浅色'});
 }
-document.querySelectorAll('.themeBtn:not(.langBtn)').forEach(function(b){
+document.querySelectorAll('.themeBtn').forEach(function(b){
   b.textContent=document.documentElement.classList.contains('light')?'深色':'浅色';
 });
 // 倒计时：页面上所有 .countdown[data-at] 每秒刷新
@@ -2159,7 +2152,7 @@ function navHtml(active, right = "") {
     ["notify", "/notifications", "通知"],
   ];
   return `<div class="nav">${items.map(([k, href, label]) =>
-    `<a href="${href}"${k === active ? ' class="active"' : ""}>${label}</a>`).join("")}<span class="spacer"></span>${right}<button class="themeBtn langBtn" onclick="toggleLang()">EN</button><button class="themeBtn" onclick="toggleTheme()">浅色</button></div>`;
+    `<a href="${href}"${k === active ? ' class="active"' : ""}>${label}</a>`).join("")}<span class="spacer"></span>${right}<button class="themeBtn" onclick="toggleTheme()">浅色</button></div>`;
 }
 function userNav(session) {
   return session
