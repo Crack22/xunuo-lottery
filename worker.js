@@ -1444,6 +1444,9 @@ details[open]>summary::before{content:"▾ "}
   td,th{padding:7px 4px}
   .winner{font-size:16px}
 }
+.homeSingle{max-width:820px;margin:0 auto}
+.homeSingle .cols{display:block}
+.homeSingle .stickyCol{position:static}
 .adv{border:1px dashed #333;border-radius:10px;padding:4px 14px 12px;margin-top:16px}
 .adv>summary{font-size:14px;color:#c9a86a;padding:8px 0}
 .countdown{color:#c9a86a;font-weight:600;font-variant-numeric:tabular-nums}
@@ -1614,6 +1617,7 @@ function homePage(banner = "") {
 <div class="sub">Discourse 论坛帖子抽奖 · 随机抽取回复楼层中奖</div>
 ${navHtml("home", '<span id="me" style="display:contents"></span>')}
 ${banner}
+<div class="homeSingle">
 <div id="loginBox" class="card" style="display:none">
   <p>用雪花论坛账号登录后，就能给自己发的帖子开奖。</p>
   <a class="btn" href="/login">使用论坛账号登录</a>
@@ -1796,6 +1800,7 @@ ${banner}
 10. （设替补时）开奖同时按随机顺序定好替补名单并公布，中奖人被作废（原因公开）或过期未领取时，由替补按顺序顶上。</textarea></details>
 </div>
 <p class="muted">只有帖子作者本人能给自己的帖子开奖。开奖结果会生成公开链接，可贴回帖子公示。</p>
+</div>
 <script>
 const $=id=>document.getElementById(id);
 let me=null;
@@ -2217,7 +2222,7 @@ $('postTemplateBtn').onclick=()=>{
   const slot=document.getElementById('advSlot');
   const anchor=document.getElementById('previewBtn');
   function place(){
-    if(window.innerWidth>=1024){ if(adv.parentNode!==slot)slot.appendChild(adv); }
+    if(window.innerWidth>=1024&&!document.querySelector('.homeSingle')){ if(adv.parentNode!==slot)slot.appendChild(adv); }
     else if(adv.parentNode!==anchor.parentNode){ anchor.parentNode.insertBefore(adv,anchor); }
   }
   place();
