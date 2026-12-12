@@ -1621,7 +1621,7 @@ ${banner}
 </div>
 <div id="mainBox" style="display:none">
 <div class="cols">
-<div class="col">
+<div class="col stickyCol">
   <div class="card">
     <div class="row" style="align-items:end">
       <div><label style="margin-top:0">配置模板</label>
@@ -1748,7 +1748,7 @@ ${banner}
   <div class="card" id="resultCard" style="display:none"></div>
   <div class="card" id="listCard" style="display:none"></div>
 </div>
-<div class="col">
+<div class="col stickyCol">
   <div class="card" id="advCard"><div id="advSlot"></div></div>
 </div>
 </div>
