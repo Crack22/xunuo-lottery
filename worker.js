@@ -2626,7 +2626,7 @@ applyCfg(d.config);
 $('msg').innerHTML='<span class="ok">已复刻上次「'+escapeHtml(d.config.title||'')+'」的设置，贴新帖链接即可。</span>';
 };
 $('copywritingBtn').onclick=()=>{
-const prize=$('prizeDesc').value.trim()||'神秘奖品';
+const prize=$('prizeDesc').value.trim()||'【奖品名称】';
 const kw=$('keyword').value.trim();
 const tiers=collectTiers();
 const count=tiers?tiers.reduce((n,t)=>n+t.count,0):(parseInt($('count').value)||1);
@@ -2635,7 +2635,7 @@ const NL=String.fromCharCode(10);
 const text=[
 '# 🎁 '+prize+' · 抽奖活动',
 '',
-'一份心意，送给Discourse 论坛的朋友们。',
+'一份心意，送给论坛的朋友们。',
 '',
 '---',
 '',
@@ -2928,12 +2928,12 @@ $('postTemplateBtn').onclick=()=>{
   const lines=[];
   lines.push('# 🎁 '+(prize||'抽奖活动'));
   lines.push('');
-  lines.push('一份心意，送给Discourse 论坛的朋友们。');
+  lines.push('一份心意，送给论坛的朋友们。');
   lines.push('');
   lines.push('---');
   lines.push('');
   lines.push('**奖品**');
-  lines.push((prize||'神秘奖品')+'（'+tierText+'）');
+  lines.push((prize||'【奖品名称】')+'（'+tierText+'）');
   lines.push('');
   lines.push('**参与方式**');
   if($('keyword').value.trim())lines.push('回复本帖，回复包含关键词「'+$('keyword').value.trim()+'」即为有效参与（多个关键词含任意一个即可）。每位用户限参与一次。');
