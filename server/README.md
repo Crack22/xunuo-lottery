@@ -27,7 +27,7 @@ node server.js
 | SESSION_SECRET | 必填，加密奖品与会话；丢失后已存奖品无法解密，不要更换 |
 | SITE | 本站公网地址（OAuth 回调要用） |
 | FORUM | Discourse 论坛地址 |
-| ISSUER | OAuth/OIDC 授权站地址 |
+| ISSUER | OAuth/OIDC 授权站的 issuer 地址；自动读取 OIDC discovery 获取授权、令牌和公钥端点（包括带 `/oauth2` 前缀的部署），不支持 discovery 时兼容原端点约定 |
 | CLIENT_ID / CLIENT_SECRET | 授权站里建的应用，回调填 `SITE/oauth/callback` |
 | PORT | 监听端口，默认 3000 |
 | DB_PATH | SQLite 文件路径，默认 lottery.db |

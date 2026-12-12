@@ -6,7 +6,8 @@
 // 配置全部走环境变量，见同目录 README.md。
 import { createServer } from "node:http";
 import { DatabaseSync } from "node:sqlite";
-import { createHash, createHmac, randomBytes, createCipheriv, createDecipheriv } from "node:crypto";
+import { createHash, createHmac, randomBytes, createCipheriv, createDecipheriv, timingSafeEqual } from "node:crypto";
+import { getOidc, getJwks } from "./oidc.js";
 
 const PORT = Number(process.env.PORT || 3000);
 const SITE = process.env.SITE || `http://localhost:${PORT}`;
@@ -206,28 +207,35 @@ function getSession(req) {
   const cookie = (req.headers.cookie || "").match(/session=([^;]+)/)?.[1];
   if (!cookie) return null;
   const [payload, sig] = cookie.split(".");
-  if (!payload || createHmac("sha256", SESSION_SECRET).update(payload).digest("base64url") !== sig) return null;
+  if (!payload || !sig) return null;
+  const expected = Buffer.from(createHmac("sha256", SESSION_SECRET).update(payload).digest("base64url"));
+  const actual = Buffer.from(sig);
+  if (actual.length !== expected.length || !timingSafeEqual(actual, expected)) return null;
   try {
     const data = JSON.parse(Buffer.from(payload, "base64url").toString());
     return data.exp > Date.now() ? { username: data.u } : null;
   } catch { return null; }
 }
+const cookieAttrs = (maxAge) => `HttpOnly; SameSite=Lax; Path=/; Max-Age=${maxAge}${new URL(SITE).protocol === "https:" ? "; Secure" : ""}`;
 async function verifyIdToken(idToken, nonce) {
-  const [h, p, s] = idToken.split(".");
+  const [h, p, s] = String(idToken || "").split(".");
+  if (!h || !p || !s) throw new Error("id_token 格式不对");
   const header = JSON.parse(Buffer.from(h, "base64url").toString());
   const payload = JSON.parse(Buffer.from(p, "base64url").toString());
   if (header.alg !== "RS256") throw new Error("alg 不受支持");
-  const jwks = await (await fetch(`${ISSUER}/certs`)).json();
-  const jwk = (jwks.keys || []).find((k) => k.kid === header.kid);
+  const jwks = await getJwks(ISSUER);
+  const jwk = (jwks.keys || []).find((k) => k.kid === header.kid)
+    || (await getJwks(ISSUER, true)).keys.find((k) => k.kid === header.kid);
   if (!jwk) throw new Error("找不到匹配 kid 的公钥");
   const key = await crypto.subtle.importKey("jwk", jwk, { name: "RSASSA-PKCS1-v1_5", hash: "SHA-256" }, false, ["verify"]);
   const ok = await crypto.subtle.verify("RSASSA-PKCS1-v1_5", key,
     Buffer.from(s, "base64url"), Buffer.from(`${h}.${p}`));
   if (!ok) throw new Error("签名无效");
   const auds = Array.isArray(payload.aud) ? payload.aud : [payload.aud];
-  if (payload.iss !== ISSUER || !auds.includes(CLIENT_ID)) throw new Error("iss/aud 不匹配");
-  if (payload.exp < Date.now() / 1000) throw new Error("token 过期");
-  if (payload.iat > Date.now() / 1000 + 300) throw new Error("iat 异常");
+  const oidc = await getOidc(ISSUER);
+  if (payload.iss !== (oidc.issuer || ISSUER) || !auds.includes(CLIENT_ID)) throw new Error("iss/aud 不匹配");
+  if (!Number.isFinite(payload.exp) || payload.exp <= Date.now() / 1000) throw new Error("token 过期");
+  if (!Number.isFinite(payload.iat) || payload.iat > Date.now() / 1000 + 300) throw new Error("iat 异常");
   if (nonce && payload.nonce !== nonce) throw new Error("nonce 不匹配");
   return payload;
 }
@@ -956,20 +964,27 @@ const server = createServer(async (req, res) => {
       const state = randomBytes(16).toString("hex");
       const verifier = randomBytes(32).toString("base64url");
       const challenge = createHash("sha256").update(verifier).digest("base64url");
+      const oidc = await getOidc(ISSUER);
+      const authorization = new URL(oidc.authorization_endpoint);
+      for (const [key, value] of Object.entries({ response_type: "code", client_id: CLIENT_ID,
+        redirect_uri: SITE + "/oauth/callback", scope: "openid profile", nonce, state,
+        code_challenge: challenge, code_challenge_method: "S256" })) authorization.searchParams.set(key, value);
       res.writeHead(302, {
-        "Set-Cookie": `oauth=${nonce}.${state}.${verifier}; HttpOnly; Secure; SameSite=Lax; Path=/; Max-Age=600`,
-        Location: `${ISSUER}/oauth/authorize?response_type=code&client_id=${CLIENT_ID}&redirect_uri=${encodeURIComponent(SITE + "/oauth/callback")}&scope=openid%20profile&nonce=${nonce}&state=${state}&code_challenge=${challenge}&code_challenge_method=S256`,
+        "Set-Cookie": `oauth=${nonce}.${state}.${verifier}; ${cookieAttrs(600)}`,
+        Location: authorization.href,
       });
       return res.end();
     }
     if (path === "/logout") {
-      res.writeHead(302, { "Set-Cookie": "session=; HttpOnly; Secure; SameSite=Lax; Path=/; Max-Age=0", Location: "/" });
+      res.writeHead(302, { "Set-Cookie": `session=; ${cookieAttrs(0)}`, Location: "/" });
       return res.end();
     }
     if (path === "/oauth/callback") {
       const [nonce, state, verifier] = (req.headers.cookie || "").match(/oauth=([^;]+)/)?.[1]?.split(".") || [];
-      if (url.searchParams.get("state") !== state) throw new Error("state 不匹配");
-      const tokenRes = await fetch(`${ISSUER}/oauth/token`, {
+      if (!nonce || !state || !verifier || !url.searchParams.get("code") || url.searchParams.get("state") !== state)
+        throw new Error("state 不匹配或登录状态已失效");
+      const oidc = await getOidc(ISSUER);
+      const tokenRes = await fetch(oidc.token_endpoint, {
         method: "POST", headers: { "Content-Type": "application/x-www-form-urlencoded" },
         body: new URLSearchParams({
           grant_type: "authorization_code", code: url.searchParams.get("code"),
@@ -980,7 +995,7 @@ const server = createServer(async (req, res) => {
       const payload = await verifyIdToken(tokens.id_token, nonce);
       const username = payload.preferred_username || payload.name || payload.sub;
       res.writeHead(302, {
-        "Set-Cookie": `session=${signSession(username)}; HttpOnly; Secure; SameSite=Lax; Path=/; Max-Age=2592000`,
+        "Set-Cookie": [`session=${signSession(username)}; ${cookieAttrs(2592000)}`, `oauth=; ${cookieAttrs(0)}`],
         Location: "/",
       });
       return res.end();
