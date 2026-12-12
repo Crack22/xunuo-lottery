@@ -1,0 +1,6 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="1000" height="546" viewBox="0 0 1000 546">
+<rect width="1000" height="546" fill="#0a0a0a"/>
+<text x="60" y="80" fill="#fff" font-size="44" font-weight="700">公平验证</text>
+<text x="60" y="150" fill="#c9a86a" font-size="30" font-weight="700">种子承诺</text><rect x="50" y="168" width="900" height="64" rx="14" fill="#141414" stroke="#2a2a2a"/><text x="75" y="208" fill="#eee" font-size="24">开奖前公布种子哈希，楼主改不了</text><text x="60" y="286" fill="#c9a86a" font-size="30" font-weight="700">drand 信标</text><rect x="50" y="304" width="900" height="64" rx="14" fill="#141414" stroke="#2a2a2a"/><text x="75" y="344" fill="#eee" font-size="24">混入公共随机信标，全世界预测不了</text><rect x="50" y="388" width="900" height="64" rx="14" fill="#c9a86a"/><text x="500" y="428" fill="#000" font-size="25" font-weight="700" text-anchor="middle">粘贴种子与名单，独立重算验证</text>
+<text x="500" y="516" fill="#c9a86a" font-size="22" text-anchor="middle">許諾抽奖</text>
+</svg>

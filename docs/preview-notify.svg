@@ -1,0 +1,6 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="1000" height="486" viewBox="0 0 1000 486">
+<rect width="1000" height="486" fill="#0a0a0a"/>
+<text x="60" y="80" fill="#fff" font-size="44" font-weight="700">通知中心</text>
+<rect x="50" y="116" width="900" height="64" rx="14" fill="#141414" stroke="#2a2a2a"/><text x="75" y="156" fill="#eee" font-size="24">🎉 你中奖了：月付抽奖，去自助领取</text><rect x="50" y="200" width="900" height="64" rx="14" fill="#141414" stroke="#2a2a2a"/><text x="75" y="240" fill="#eee" font-size="24">📣 你订阅的 @host 开了新抽奖</text><rect x="50" y="284" width="900" height="64" rx="14" fill="#141414" stroke="#2a2a2a"/><text x="75" y="324" fill="#eee" font-size="24">⏰ 奖品还有 24 小时过期，记得领取</text><text x="60" y="402" fill="#999" font-size="23">站内通知 + TG 推送 + Webhook</text>
+<text x="500" y="456" fill="#c9a86a" font-size="22" text-anchor="middle">許諾抽奖</text>
+</svg>

@@ -1,0 +1,6 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="1000" height="622" viewBox="0 0 1000 622">
+<rect width="1000" height="622" fill="#0a0a0a"/>
+<text x="60" y="80" fill="#fff" font-size="44" font-weight="700">参与名单</text>
+<text x="60" y="150" fill="#999" font-size="23">有效参与 15/50 · 中奖概率 20% · 预计约 6 小时满人</text><rect x="50" y="160" width="900" height="64" rx="14" fill="#141414" stroke="#2a2a2a"/><text x="75" y="200" fill="#eee" font-size="24">#2  @alice</text><rect x="50" y="244" width="900" height="64" rx="14" fill="#141414" stroke="#2a2a2a"/><text x="75" y="284" fill="#eee" font-size="24">#5  @bob</text><rect x="50" y="328" width="900" height="64" rx="14" fill="#141414" stroke="#2a2a2a"/><text x="75" y="368" fill="#eee" font-size="24">#9  @carol</text><text x="60" y="446" fill="#c9a86a" font-size="30" font-weight="700">留言墙</text><rect x="50" y="464" width="900" height="64" rx="14" fill="#141414" stroke="#2a2a2a"/><text x="75" y="504" fill="#eee" font-size="24">@alice：祝大家好运！</text>
+<text x="500" y="592" fill="#c9a86a" font-size="22" text-anchor="middle">許諾抽奖</text>
+</svg>

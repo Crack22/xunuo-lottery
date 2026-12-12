@@ -1,0 +1,6 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="1000" height="590" viewBox="0 0 1000 590">
+<rect width="1000" height="590" fill="#0a0a0a"/>
+<text x="60" y="80" fill="#fff" font-size="44" font-weight="700">数据榜</text>
+<text x="60" y="150" fill="#c9a86a" font-size="30" font-weight="700">欧皇榜</text><rect x="50" y="168" width="900" height="64" rx="14" fill="#141414" stroke="#2a2a2a"/><text x="75" y="208" fill="#eee" font-size="24">1  @alice  中奖 5 次</text><rect x="50" y="252" width="900" height="64" rx="14" fill="#141414" stroke="#2a2a2a"/><text x="75" y="292" fill="#eee" font-size="24">2  @bob    中奖 4 次</text><text x="60" y="370" fill="#c9a86a" font-size="30" font-weight="700">开奖大户</text><rect x="50" y="388" width="900" height="64" rx="14" fill="#141414" stroke="#2a2a2a"/><text x="75" y="428" fill="#eee" font-size="24">1  @host   开奖 12 次 · 信誉分 96</text><text x="60" y="506" fill="#999" font-size="23">每日趋势 · 热门奖品 · 活跃时段 · 概率模拟器</text>
+<text x="500" y="560" fill="#c9a86a" font-size="22" text-anchor="middle">許諾抽奖</text>
+</svg>
