@@ -1,0 +1,19 @@
+name = "lottery"
+main = "worker.js"
+compatibility_date = "2025-01-01"
+
+# wrangler kv namespace create LOTTERY_KV 之后把 id 填进来
+[[kv_namespaces]]
+binding = "LOTTERY_KV"
+id = "<your-kv-namespace-id>"
+
+# 自定义域名（可选，zone 需已托管在同一账号）
+# routes = [{ pattern = "lottery.example.com", custom_domain = true }]
+
+# 自动开奖检查：每分钟（Worker 内部按待开奖数量分批轮查）
+[triggers]
+crons = ["* * * * *"]
+
+# Secrets（用 wrangler secret put 设置，不要写进文件）：
+#   SESSION_SECRET  随机长字符串（会话签名 + 加密密钥，投入使用后不要改）
+#   CLIENT_SECRET   Connect 应用的 client_secret

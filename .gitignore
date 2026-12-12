@@ -1,0 +1,5 @@
+wrangler.toml
+.wrangler/
+.dev.vars
+*.bak*
+__pycache__/
