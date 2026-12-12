@@ -2235,12 +2235,23 @@ ${banner}
 <button class="btn ghost" id="cloneLastBtn" style="margin:0;padding:10px 16px">复刻上次设置</button>
         <button class="btn ghost" id="copywritingBtn" style="margin:0;padding:10px 16px">生成抽奖帖文案</button>
         <button class="btn ghost" id="packCopyBtn" style="margin:0;padding:10px 16px">一键复制发帖整包</button>
+        <button class="btn ghost" id="publishTemplateBtn" style="margin:0;padding:10px 16px">发布到模板市场</button>
       </div>
     </div>
     <label>帖子链接 <span style="color:#c9a86a">*</span></label>
     <input type="text" id="topic" placeholder="https://forum.example.com/t/topic/22">
     <label>奖品说明（选填，公开显示，比如：某站月付 CDK 一枚）</label>
     <input type="text" id="prizeDesc" placeholder="参与者能看到抽的是什么">
+    <p class="muted" id="prizeHistory" style="margin:4px 0"></p>
+<script>
+document.getElementById('prizeDesc').addEventListener('change',async function(){
+  const q=this.value.trim();
+  const el=document.getElementById('prizeHistory');
+  if(!q){el.textContent='';return;}
+  const d=await (await fetch('/api/prize-history?q='+encodeURIComponent(q))).json();
+  el.textContent=d.ok&&d.count?'历史参考：同类奖品开过 '+d.count+' 次，平均参与 '+d.avg_participants+' 人，定门槛可参考。':'';
+});
+</script>
     <div class="row">
       <div><label>中奖人数</label><input type="number" id="count" value="1" min="1" max="100"></div>
       <div><label>关键词过滤（选填）</label><input type="text" id="keyword" placeholder="回复需含，多个空格分隔"></div>
@@ -2372,6 +2383,7 @@ ${banner}
 </div>
 <div class="cols">
 <div class="col">
+  <div class="card"><b>配置模板市场</b><div id="marketList"><p class="muted">加载中…</p></div></div>
   <div class="card">
     <div class="tabs">
       <button class="tabBtn active" data-tab="auto">待自动开奖</button>
@@ -2709,6 +2721,28 @@ $('postTemplateBox').style.display='block';
 $('postTemplateText').value=text;
 $('msg').innerHTML='<span class="ok">文案已生成，在下面复制贴到论坛发帖。</span>';
 };
+$('publishTemplateBtn').onclick=async()=>{
+  const name=prompt('给这个配置模板起个名字，发布后其他楼主可一键套用：');
+  if(!name||!name.trim())return;
+  const data={...opts(),...prizeSettings()};
+  delete data.topic;delete data.prizes;
+  const d=await (await fetch('/api/market',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({name:name.trim(),data})})).json();
+  $('msg').innerHTML=d.ok?'<span class="ok">已发布到模板市场。</span>':'<span class="err">'+escapeHtml(d.error||'发布失败')+'</span>';
+  loadMarket();
+};
+async function loadMarket(){
+  const el=document.getElementById('marketList');
+  if(!el)return;
+  const d=await (await fetch('/api/market')).json();
+  if(!d.ok||!d.templates.length){el.innerHTML='<p class="muted">暂无公开模板，发布第一个吧。</p>';return;}
+  window._market=d.templates;
+  el.innerHTML=d.templates.map((t,i)=>'<div class="winner"><b>'+escapeHtml(t.name)+'</b> <span class="muted">@'+escapeHtml(t.host)+'</span> <button class="btn ghost" style="margin:0;padding:4px 12px" onclick="applyMarket('+i+')">套用</button></div>').join('');
+}
+window.applyMarket=function(i){
+  const t=window._market[i];
+  if(t){applyCfg(t.data);$('msg').innerHTML='<span class="ok">已套用模板「'+escapeHtml(t.name)+'」。</span>';window.scrollTo({top:0,behavior:'smooth'});}
+};
+loadMarket();
 $('packCopyBtn').onclick=async()=>{
   const topicVal=$('topic').value.trim();
   const parts=topicVal.split('/').filter(x=>x&&!isNaN(x));const m=parts.length?[null,parts[parts.length-1]]:null;
@@ -3118,7 +3152,30 @@ function copyReplyTemplate(btn){
 <div class="card"><b>中奖头像墙</b><div class="avatarWall">${r.winners.filter((w) => w.avatar).map((w) => `<a href="/u/${encodeURIComponent(w.username)}"><img src="${esc(w.avatar)}" title="#${w.floor} @${esc(w.username)}" alt="@${esc(w.username)}" style="width:56px;height:56px"></a>`).join("")}</div>
 ${(r.predict_hits || []).length ? `<p>预测命中：${r.predict_hits.map((x) => `@${esc(x.username)}（#${x.floor} 楼）`).join("、")}</p>` : ""}
 <p class="muted">短链：<a href="/s/${r.id}">${esc(SITE.replace("https://", ""))}/s/${r.id}</a>
-<button class="btn ghost" onclick="copyAllResult(this)">一键复制全部（名单+短链+公布文案）</button></p>
+<button class="btn ghost" onclick="copyAllResult(this)">一键复制全部（名单+短链+公布文案）</button>
+<button class="btn ghost" onclick="makeWinnerPoster()">生成中奖海报</button></p>
+<script>
+function makeWinnerPoster(){
+  const winners=${JSON.stringify(r.winners.map((w) => ({ floor: w.floor, username: w.username, avatar: w.avatar || "" }))).replace(/</g, "\u003c")};
+  const c=document.createElement('canvas');c.width=900;c.height=560+winners.length*90;
+  const x=c.getContext('2d');
+  x.fillStyle='#0a0a0a';x.fillRect(0,0,c.width,c.height);
+  x.strokeStyle='#c9a86a';x.lineWidth=4;x.strokeRect(24,24,c.width-48,c.height-48);
+  x.textAlign='center';
+  x.fillStyle='#c9a86a';x.font='700 56px sans-serif';x.fillText('🎉 中奖名单',450,110);
+  x.fillStyle='#999';x.font='28px sans-serif';x.fillText(${JSON.stringify(r.topic_title).replace(/</g, "\u003c")}.slice(0,30),450,165);
+  let y=250;
+  const drawRow=(w)=>{
+    x.fillStyle='#eee';x.font='36px sans-serif';
+    x.fillText('#'+w.floor+'  @'+w.username,450,y);
+    y+=90;
+  };
+  winners.forEach(drawRow);
+  x.fillStyle='#c9a86a';x.font='26px sans-serif';
+  x.fillText('許諾抽奖 · '+location.host+'/s/${r.id}',450,c.height-60);
+  const a=document.createElement('a');a.href=c.toDataURL('image/png');a.download='中奖海报.png';a.click();
+}
+</script>
 <script>
 function copyAllResult(btn){
   const text=${JSON.stringify(["🎉 中奖名单", ...r.winners.map((w, i) => (i + 1) + ". #" + w.floor + " @" + w.username), "", "结果链接：" + SITE + "/s/" + r.id, "", announceText(r)].join(String.fromCharCode(10))).replace(/</g, "\u003c")};
@@ -3669,6 +3726,15 @@ setInterval(refreshJoin,30000);
 }
 
 function joinPage({ autos, total, records = [] }, sort = "remain") {
+  if (sort === "hot") {
+    const rate = (a) => {
+      const hist = a.history || [];
+      if (hist.length < 2) return 0;
+      const hours = (Date.parse(hist[hist.length - 1].t) - Date.parse(hist[0].t)) / 3600000;
+      return hours > 0 ? (hist[hist.length - 1].c - hist[0].c) / hours : 0;
+    };
+    autos = [...autos].sort((a, b) => rate(b) - rate(a));
+  }
   if (sort === "time") {
     autos = [...autos].sort((a, b) => {
       if (a.draw_at && b.draw_at) return a.draw_at.localeCompare(b.draw_at);
@@ -3731,7 +3797,7 @@ lastLabel = label;
 <h1>可参与的<span class="gold">抽奖</span></h1>
 <div class="sub">正在进行、还没满人的抽奖</div>
 ${navHtml("join")}
-<p class="muted">排序：<a href="/join"${sort === "remain" ? ' style="color:#c9a86a;font-weight:700"' : ""}>快满的在前</a> / <a href="/join?sort=time"${sort === "time" ? ' style="color:#c9a86a;font-weight:700"' : ""}>开奖时间在前</a></p>
+<p class="muted">排序：<a href="/join"${sort === "remain" ? ' style="color:#c9a86a;font-weight:700"' : ""}>快满的在前</a> / <a href="/join?sort=time"${sort === "time" ? ' style="color:#c9a86a;font-weight:700"' : ""}>开奖时间在前</a> / <a href="/join?sort=hot"${sort === "hot" ? ' style="color:#c9a86a;font-weight:700"' : ""}>热度在前</a></p>
 <p class="muted">点标题去论坛原帖回复即可参与（每人只算一次${autos.some((a) => a.keyword) ? "，标了关键词的帖子回复要包含关键词才有效" : ""}）。满人后系统自动开奖，一般几分钟内，最多 2 小时。${total > autos.length ? `共 ${total} 个正在进行，只显示最近设置的 ${autos.length} 个。` : ""}</p>
 <div class="cardGrid">${rows}</div>
 <script>
@@ -3869,7 +3935,10 @@ ${overview}
   </div>
   <div class="card" id="pool"><b>奖品池</b>
     <p class="muted">按奖品分类单独库存（CDK、兑换码等，一行一份，加密存储）。开奖时勾选「从奖品池自动发奖」并选分类，系统从该分类按顺序发放。当前共 <b id="poolCount" style="color:#c9a86a">${poolCount || 0}</b> 份。</p>
-    <div id="poolCats">${poolCats.length ? poolCats.map((c) => `<div class="winner"><span class="floor">${c.count}</span>${esc(c.name)} <span class="muted">份</span></div>`).join("") : `<p class="muted">暂无库存，先在下面添加。</p>`}</div>
+    <div id="poolCats">${poolCats.length ? poolCats.map((c) => {
+      const max = Math.max(...poolCats.map((x) => x.count), 1);
+      return `<div class="winner"><span class="floor">${c.count}</span>${esc(c.name)} <span style="display:inline-block;height:10px;background:#c9a86a;border-radius:5px;vertical-align:middle;width:${Math.round(c.count / max * 160)}px"></span> <span class="muted">份</span></div>`;
+    }).join("") : `<p class="muted">暂无库存，先在下面添加。</p>`}</div>
     <label>奖品分类</label>
     <select id="poolCategory" style="width:100%;background:#0d0d0d;border:1px solid #333;border-radius:8px;color:#fff;padding:11px 12px;font-size:15px">
       ${poolCats.map((c) => `<option value="${esc(c.name)}">${esc(c.name)}（${c.count} 份）</option>`).join("")}
@@ -4316,6 +4385,10 @@ async function followHost(btn){
   <div class="stat"><b>${won.length}</b><span>自己中奖次数</span></div>
   <div class="stat"><b>${reputationOf(records, uname) ?? "-"}</b><span>楼主信誉分</span></div>
   <div class="stat"><b>${followers}</b><span>订阅者</span></div>
+  <div class="stat"><b>${(() => {
+    const pts = participated.length + won.length * 5 + hosted.length * 3;
+    return pts >= 100 ? "王者" : pts >= 60 ? "钻石" : pts >= 35 ? "铂金" : pts >= 20 ? "黄金" : pts >= 10 ? "白银" : "青铜";
+  })()}</b><span>用户等级</span></div>
 </div>
 <p class="muted">参与过 ${participated.length} 次抽奖，中奖率 ${participated.length ? Math.round(won.length / participated.length * 100) : 0}%。</p>
 <div class="cardGrid">${rows}</div>`, {
@@ -4666,7 +4739,7 @@ export default {
           participants: participants.map((x) => ({ floor: x.floor, username: x.username, avatar: x.avatar, excerpt: x.excerpt })) });
       }
       if (path === "/join") {
-        const sort = url.searchParams.get("sort") === "time" ? "time" : "remain";
+        const sort = ["time", "hot"].includes(url.searchParams.get("sort")) ? url.searchParams.get("sort") : "remain";
         return html(joinPage({ ...(await listPendingAutos(env)), records: await listDrawRecords(env, 100) }, sort));
       }
       if (path.startsWith("/join/")) {
@@ -4750,6 +4823,33 @@ export default {
       if (path === "/api/void-winner" && req.method === "POST") return handleVoidWinner(env, req);
       if (path === "/api/give-up" && req.method === "POST") return handleGiveUp(env, req);
       if (path === "/api/follow" && req.method === "POST") return handleFollow(env, req);
+      if (path === "/api/market" && req.method === "GET") {
+        const raw = await env.LOTTERY_KV.get("market:templates");
+        return json({ ok: true, templates: raw ? JSON.parse(raw) : [] });
+      }
+      if (path === "/api/market" && req.method === "POST") {
+        const session = await getSession(env, req);
+        if (!session) return json({ ok: false, error: "请先登录" }, 401);
+        const body = await req.json().catch(() => ({}));
+        const name = String(body.name || "").trim().slice(0, 30);
+        if (!name || !body.data || JSON.stringify(body.data).length > 4000) {
+          return json({ ok: false, error: "模板名称或内容不对" }, 400);
+        }
+        const raw = await env.LOTTERY_KV.get("market:templates");
+        let list = raw ? JSON.parse(raw) : [];
+        list = list.filter((t) => !(t.host === session.username && t.name === name));
+        list.unshift({ host: session.username, name, data: body.data, at: new Date().toISOString() });
+        await env.LOTTERY_KV.put("market:templates", JSON.stringify(list.slice(0, 50)));
+        return json({ ok: true, count: Math.min(list.length, 50) });
+      }
+      if (path === "/api/prize-history") {
+        const q = (url.searchParams.get("q") || "").trim().toLowerCase();
+        if (!q) return json({ ok: true, count: 0 });
+        const records = await listDrawRecords(env, 100);
+        const hits = records.filter((r) => (r.prize_desc || "").toLowerCase().includes(q));
+        const avg = hits.length ? Math.round(hits.reduce((n, r) => n + (r.participants_count || 0), 0) / hits.length) : 0;
+        return json({ ok: true, count: hits.length, avg_participants: avg });
+      }
       if (path === "/api/import-blacklist" && req.method === "POST") {
         const session = await getSession(env, req);
         if (!session) return json({ ok: false, error: "请先登录" }, 401);
