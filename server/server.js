@@ -794,12 +794,19 @@ document.addEventListener('DOMContentLoaded',function(){
    if(el)el.textContent=' ('+d.count+')';document.title='('+d.count+') '+document.title;}}).catch(function(){});
 });
 </script></head><body>${nav(session)}${body}</body></html>`;
+// Inline handlers remain for compatibility; CSP still blocks plugins, framing and base URL injection.
+const SAFE_HEADERS = {
+  "X-Content-Type-Options": "nosniff",
+  "Referrer-Policy": "same-origin",
+  "X-Frame-Options": "SAMEORIGIN",
+  "Content-Security-Policy": "default-src 'self'; script-src 'self' 'unsafe-inline'; style-src 'self' 'unsafe-inline'; img-src 'self' https: data: blob:; connect-src 'self'; object-src 'none'; base-uri 'none'; frame-ancestors 'self'; form-action 'self'",
+};
 const json = (res, data, status = 200) => {
-  res.writeHead(status, { "Content-Type": "application/json; charset=utf-8" });
+  res.writeHead(status, { "Content-Type": "application/json; charset=utf-8", "Cache-Control": "no-store", ...SAFE_HEADERS });
   res.end(JSON.stringify(data));
 };
 const html = (res, body, status = 200) => {
-  res.writeHead(status, { "Content-Type": "text/html; charset=utf-8" });
+  res.writeHead(status, { "Content-Type": "text/html; charset=utf-8", "Cache-Control": "no-store", ...SAFE_HEADERS });
   res.end(body);
 };
 const readBody = (req) => new Promise((resolve, reject) => {
