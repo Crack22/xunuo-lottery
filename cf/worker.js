@@ -68,7 +68,8 @@ function parseCookies(req) {
   return out;
 }
 function cookie(name, value, maxAge) {
-  return `${name}=${encodeURIComponent(value)}; Path=/; HttpOnly; Secure; SameSite=Lax; Max-Age=${maxAge}`;
+  // Secure 按站点协议决定：线上 https 必须带，wrangler dev 的 http 不带（否则本地收不到 cookie）
+  return `${name}=${encodeURIComponent(value)}; Path=/; HttpOnly; SameSite=Lax; Max-Age=${maxAge}${/^https:/i.test(SITE) ? "; Secure" : ""}`;
 }
 function json(data, status = 200, extraHeaders = {}) {
   return new Response(JSON.stringify(data), {
@@ -85,10 +86,33 @@ function html(body, status = 200, extraHeaders = {}) {
 function esc(s) {
   return String(s ?? "").replace(/[&<>"']/g, (c) => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;" }[c]));
 }
+// 内联进 <script> 的 JSON：必须把 < 转成字面 \u003c（注意源码里要写两个反斜杠），
+// 顺手处理 U+2028/U+2029 这两个 JS 里非法的换行符。用 "\\u003c" 单个反斜杠是空操作，等于没转义。
+function jsc(v) {
+  return JSON.stringify(v).replace(/</g, "\\u003c").replace(/\u2028/g, "\\u2028").replace(/\u2029/g, "\\u2029");
+}
 
 async function getSession(env, req) {
   const cookies = parseCookies(req);
   return verifyPayload(env.SESSION_SECRET, cookies.session || "");
+}
+
+// JWKS 缓存：原来每次登录都重新拉一遍公钥，既慢又容易被上游限流
+let jwksCache = { at: 0, keys: null };
+async function getJwks() {
+  const now = Date.now();
+  if (jwksCache.keys && now - jwksCache.at < 10 * 60 * 1000) return jwksCache.keys;
+  try {
+    const res = await fetch(JWKS_URL);
+    if (!res.ok) throw new Error("JWKS " + res.status);
+    const jwks = await res.json();
+    jwksCache = { at: now, keys: jwks.keys || [] };
+    return jwksCache.keys;
+  } catch (e) {
+    // 拉取失败时，若手里还有旧公钥就继续用（签名校验仍然有效），没有才抛错
+    if (jwksCache.keys) return jwksCache.keys;
+    throw e;
+  }
 }
 
 async function verifyIdToken(idToken, nonce) {
@@ -96,11 +120,10 @@ async function verifyIdToken(idToken, nonce) {
   if (parts.length !== 3) throw new Error("id_token 格式不对");
   const header = JSON.parse(dec.decode(b64urlDecode(parts[0])));
   const claims = JSON.parse(dec.decode(b64urlDecode(parts[1])));
-  const jwks = await (await fetch(JWKS_URL)).json();
   if (header.alg !== "RS256") throw new Error("JWT alg 不受支持");
-  const jwk = (jwks.keys || []).find((k) => k.kid === header.kid);
+  const keys = await getJwks();
+  const jwk = keys.find((k) => k.kid === header.kid);
   if (!jwk) throw new Error("找不到匹配 kid 的公钥");
-  if (!jwk) throw new Error("找不到签名公钥");
   const key = await crypto.subtle.importKey("jwk", jwk, { name: "RSASSA-PKCS1-v1_5", hash: "SHA-256" }, false, ["verify"]);
   const ok = await crypto.subtle.verify("RSASSA-PKCS1-v1_5", key, b64urlDecode(parts[2]), enc.encode(parts[0] + "." + parts[1]));
   if (!ok) throw new Error("id_token 签名验证失败");
@@ -248,6 +271,16 @@ function stripHtml(cooked) {
     .replace(/&amp;/g, "&").replace(/&lt;/g, "<").replace(/&gt;/g, ">")
     .replace(/&quot;/g, '"').replace(/&#39;/g, "'").replace(/&nbsp;/g, " ")
     .replace(/\s+/g, " ").trim();
+}
+// 只取帖子元信息（作者的判断只需要这一页），不做全量翻页。
+// 开奖前先校验「是不是楼主」用这个，避免非楼主也能让服务端把整帖回复全拉一遍。
+async function fetchTopicMeta(topicId) {
+  const resp = await fetch(`${FORUM}/t/${topicId}.json`, { headers: { Accept: "application/json" } });
+  if (!resp.ok) throw new Error(`帖子拉取失败（${resp.status}），确认链接是对的、帖子是公开的`);
+  const topic = await resp.json();
+  const posts = topic.post_stream?.posts || [];
+  const op = topic.details?.created_by?.username || posts.find((p) => p.post_number === 1)?.username || "";
+  return { topic, op };
 }
 async function fetchTopic(topicId) {
   const resp = await fetch(`${FORUM}/t/${topicId}.json`, { headers: { Accept: "application/json" } });
@@ -828,10 +861,12 @@ async function handleDraw(env, req) {
     return json({ ok: false, error: `这个帖子已经开过奖了，每个帖子只能抽一次。开奖结果：${SITE}/r/${existing.id}`, already_drawn: { id: existing.id, url: SITE + "/r/" + existing.id } }, 400);
   }
   try {
-    const { topic, posts, op } = await fetchTopic(topicId);
-    if (session.username.toLowerCase() !== op.toLowerCase()) {
-      return json({ ok: false, error: `只有帖子作者 @${op} 本人能给这篇帖子开奖，你当前登录的是 @${session.username}` }, 403);
+    // 先只拉元信息确认是楼主，再做全量翻页；否则任何人都能让服务端把任意帖子全部回复拉一遍
+    const meta = await fetchTopicMeta(topicId);
+    if (session.username.toLowerCase() !== meta.op.toLowerCase()) {
+      return json({ ok: false, error: `只有帖子作者 @${meta.op} 本人能给这篇帖子开奖，你当前登录的是 @${session.username}` }, 403);
     }
+    const { topic, posts, op } = await fetchTopic(topicId);
     const opts = await mergeRecentWinners(env, session, await mergeBlacklist(env, session, normalizeOpts(body)), body.exclude_recent);
     const participants = await buildParticipantsAsync(env, posts, op, opts);
     if (participants.length === 0) return json({ ok: false, error: "没有符合条件的参与者，检查关键词和过滤设置" }, 400);
@@ -874,16 +909,22 @@ async function handleDraw(env, req) {
 }
 
 async function createDraw(env, { topicId, topic, op, drawnBy, count, participants, opts, extra, seed, seedCommitment, tiers, claimDays, unclaimedLimit, prizeDesc, backupCount, backupMode }) {
-  // 并发互斥：同一帖子同时只允许一个开奖在跑（KV 锁，60 秒过期防死锁）
+  // 并发互斥：同一帖子同时只允许一个开奖在跑。
+  // KV 没有原子的「不存在才写」，所以用「写唯一令牌 + 读回校验」近似占锁：
+  // 两个请求几乎同时到达时，只有令牌仍留在 KV 里的那个能继续，另一个读回会看到别人的令牌而退出。
   const lockKey = "lock:draw:" + topicId;
   const existingLock = await env.LOTTERY_KV.get(lockKey);
-  if (existingLock && Date.now() - Number(existingLock) < 60000) {
+  if (existingLock && Date.now() - Number(String(existingLock).split(":")[0]) < 60000) {
     throw new Error("这个帖子正在开奖中，请稍等几秒再试");
   }
-  const alreadyDrawn = await env.LOTTERY_KV.get("topic:" + topicId);
-  if (alreadyDrawn) throw new Error("这个帖子已经开过奖了");
-  await env.LOTTERY_KV.put(lockKey, String(Date.now()), { expirationTtl: 120 });
+  const token = `${Date.now()}:${crypto.randomUUID()}`;
+  await env.LOTTERY_KV.put(lockKey, token, { expirationTtl: 120 });
+  const held = await env.LOTTERY_KV.get(lockKey);
+  if (held !== token) throw new Error("这个帖子正在开奖中，请稍等几秒再试");
   try {
+    // 拿到锁后再确认一次没被并发开过奖（抢锁期间另一个请求可能已经开完）
+    const alreadyDrawn = await env.LOTTERY_KV.get("topic:" + topicId);
+    if (alreadyDrawn) throw new Error("这个帖子已经开过奖了");
     return await createDrawInner(env, { topicId, topic, op, drawnBy, count, participants, opts, extra, seed, seedCommitment, tiers, claimDays, unclaimedLimit, prizeDesc, backupCount, backupMode });
   } finally {
     await env.LOTTERY_KV.delete(lockKey).catch(() => {});
@@ -1381,10 +1422,12 @@ async function handleAutoDrawCreate(env, req) {
     return json({ ok: false, error: "这个帖子已经设置了自动开奖，先取消再重新设置" }, 400);
   }
   try {
-    const { topic, posts, op } = await fetchTopic(topicId);
-    if (session.username.toLowerCase() !== op.toLowerCase()) {
-      return json({ ok: false, error: `只有帖子作者 @${op} 本人能设置自动开奖` }, 403);
+    // 同手动开奖：先确认楼主身份，再决定要不要全量翻页
+    const meta = await fetchTopicMeta(topicId);
+    if (session.username.toLowerCase() !== meta.op.toLowerCase()) {
+      return json({ ok: false, error: `只有帖子作者 @${meta.op} 本人能设置自动开奖` }, 403);
     }
+    const { topic, posts, op } = await fetchTopic(topicId);
     const opts = await mergeRecentWinners(env, session, await mergeBlacklist(env, session, normalizeOpts(body)), body.exclude_recent);
     const participants = await buildParticipantsAsync(env, posts, op, opts);
     let prizeList = (Array.isArray(body.prizes) ? body.prizes : [])
@@ -3146,7 +3189,7 @@ ${navHtml("")}
   <button class="btn ghost" style="width:auto" onclick="copyReplyTemplate(this)">复制开奖回帖模板</button></p>
 <script>
 function copyReplyTemplate(btn){
-  const text=${JSON.stringify(r.winners.map((w) => "@" + w.username).join(" ") + " 恭喜中奖！\n\n" + announceText(r)).replace(/</g, "\u003c")};
+  const text=${JSON.stringify(r.winners.map((w) => "@" + w.username).join(" ") + " 恭喜中奖！\n\n" + announceText(r)).replace(/</g, "\\u003c")};
   navigator.clipboard.writeText(text);
   btn.textContent='已复制回帖模板';
 }
@@ -3166,14 +3209,14 @@ ${(r.predict_hits || []).length ? `<p>预测命中：${r.predict_hits.map((x) =>
 <a class="btn ghost" style="display:inline-block;text-decoration:none" target="_blank" href="https://t.me/share/url?url=${encodeURIComponent(SITE + "/s/" + r.id)}&text=${encodeURIComponent("🎉 抽奖结果公布：" + r.topic_title)}">分享到 TG</a></p>
 <script>
 function makeWinnerPoster(){
-  const winners=${JSON.stringify(r.winners.map((w) => ({ floor: w.floor, username: w.username, avatar: w.avatar || "" }))).replace(/</g, "\u003c")};
+  const winners=${JSON.stringify(r.winners.map((w) => ({ floor: w.floor, username: w.username, avatar: w.avatar || "" }))).replace(/</g, "\\u003c")};
   const c=document.createElement('canvas');c.width=900;c.height=560+winners.length*90;
   const x=c.getContext('2d');
   x.fillStyle='#0a0a0a';x.fillRect(0,0,c.width,c.height);
   x.strokeStyle='#c9a86a';x.lineWidth=4;x.strokeRect(24,24,c.width-48,c.height-48);
   x.textAlign='center';
   x.fillStyle='#c9a86a';x.font='700 56px sans-serif';x.fillText('🎉 中奖名单',450,110);
-  x.fillStyle='#999';x.font='28px sans-serif';x.fillText(${JSON.stringify(r.topic_title).replace(/</g, "\u003c")}.slice(0,30),450,165);
+  x.fillStyle='#999';x.font='28px sans-serif';x.fillText(${JSON.stringify(r.topic_title).replace(/</g, "\\u003c")}.slice(0,30),450,165);
   let y=250;
   const drawRow=(w)=>{
     x.fillStyle='#eee';x.font='36px sans-serif';
@@ -3188,7 +3231,7 @@ function makeWinnerPoster(){
 </script>
 <script>
 function copyAllResult(btn){
-  const text=${JSON.stringify(["🎉 中奖名单", ...r.winners.map((w, i) => (i + 1) + ". #" + w.floor + " @" + w.username), "", "结果链接：" + SITE + "/s/" + r.id, "", announceText(r)].join(String.fromCharCode(10))).replace(/</g, "\u003c")};
+  const text=${JSON.stringify(["🎉 中奖名单", ...r.winners.map((w, i) => (i + 1) + ". #" + w.floor + " @" + w.username), "", "结果链接：" + SITE + "/s/" + r.id, "", announceText(r)].join(String.fromCharCode(10))).replace(/</g, "\\u003c")};
   navigator.clipboard.writeText(text);
   btn.textContent='已复制全部';
 }
@@ -3200,8 +3243,8 @@ ${(r.winner_history || []).map((h) => `<p class="muted">@${esc(h.username)}（#$
 </div>` : ""}
 <script>
 function replayDraw(){
-  playDrawAnimation(${JSON.stringify(r.participants.map((x) => ({ floor: x.floor, username: x.username }))).replace(/</g, "\u003c")},
-    ${JSON.stringify(r.winners.map((w) => ({ floor: w.floor, username: w.username, tier: w.tier || null }))).replace(/</g, "\u003c")});
+  playDrawAnimation(${JSON.stringify(r.participants.map((x) => ({ floor: x.floor, username: x.username }))).replace(/</g, "\\u003c")},
+    ${JSON.stringify(r.winners.map((w) => ({ floor: w.floor, username: w.username, tier: w.tier || null }))).replace(/</g, "\\u003c")});
 }
 async function voidWinner(username){
   const reason=prompt('作废 @'+username+' 的中奖资格？必须填原因，原因会公开显示在结果页，替补将顶上。');
@@ -3331,7 +3374,7 @@ function downloadReceipt(){
     algorithm: "effectiveSeed = drand ? SHA256(seed + ':' + drand_randomness) : seed; Fisher-Yates (or weighted Efraimidis-Spirakis) driven by SHA-256(seed:counter) stream with rejection sampling; winners = first count (per tier segment), backups follow in order",
     verify_url: SITE + "/verify",
     result_url: SITE + "/r/" + r.id,
-  }).replace(/</g, "\u003c")};
+  }).replace(/</g, "\\u003c")};
   const a=document.createElement('a');
   a.href=URL.createObjectURL(new Blob([JSON.stringify(receipt,null,2)],{type:'application/json'}));
   a.download='抽奖验证回执-'+receipt.draw_id+'.json';
@@ -3401,9 +3444,9 @@ ${r.seed ? `<div class="card"><b>公平验证</b>
 async function verifyDraw(btn){
   btn.disabled=true;btn.textContent='验证中…';
   const pool=${poolJson};
-  const baseSeed=${JSON.stringify(r.seed)};
-  const drandRandomness=${JSON.stringify(r.drand_randomness || "")};
-  const commitment=${JSON.stringify(r.seed_commitment || "")};
+  const baseSeed=${jsc(r.seed)};
+  const drandRandomness=${jsc(r.drand_randomness || "")};
+  const commitment=${jsc(r.seed_commitment || "")};
   const count=${r.count};
   const weighted=${r.opts.weighted ? "true" : "false"};
   const tiers=${tiersJson};
@@ -4391,7 +4434,7 @@ function screenPage(title, lines, label) {
   <p class="muted" style="margin-top:6vh">許諾抽奖 · ${esc(SITE.replace("https://", ""))}</p>
 </div>
 <script>
-const lines=${JSON.stringify(lines)};
+const lines=${jsc(lines)};
 let i=0;const roll=document.getElementById('roll');
 const timer=setInterval(()=>{i=(i+1)%Math.max(lines.length,1);roll.textContent=lines[i]||'';},700);
 setTimeout(()=>{clearInterval(timer);roll.style.display='none';document.getElementById('all').style.display='block';},Math.min(6000,1500+lines.length*700));
@@ -4617,7 +4660,7 @@ function exportAllCsv(){
     ...records.map((r) => [fmtBJ(r.created_at), r.topic_title, r.drawn_by, r.prize_desc || "",
       r.participants_count, (r.winners || []).length, Object.keys(r.claimed || {}).length,
       (r.winners || []).map((w) => "@" + w.username).join(" "), SITE + "/r/" + r.id]),
-  ]).replace(/</g, "\u003c")};
+  ]).replace(/</g, "\\u003c")};
   const csv='\\ufeff'+rows.map(r=>r.map(c=>'"'+String(c).replace(/"/g,'""')+'"').join(',')).join('\\n');
   const a=document.createElement('a');
   a.href=URL.createObjectURL(new Blob([csv],{type:'text/csv'}));
