@@ -14,8 +14,8 @@
 
 ## 两个版本（Fork 部署选一个）
 
-- **Cloudflare 版（[cf/](cf/README.md)）**：单文件 Worker + KV，免费版可直接部署，功能齐全，适合单论坛小规模社区。
-- **服务器版（[server/](server/README.md)）**：Node.js + SQLite 零依赖可部署代码，`node server.js` 直接跑，数据库事务保证不重复开奖/发奖。
+- **本分支是服务器版（[server/](server/README.md)）**：Node.js + SQLite 零依赖可部署代码，`node server.js` 直接跑，数据库事务保证不重复开奖/发奖。
+- Cloudflare 版在 [`cloudflare` 分支](https://github.com/Crack22/xunuo-lottery/tree/cloudflare)：单文件 Worker + KV，免费版可直接部署。
 
 ---
 
@@ -118,40 +118,23 @@
   待开奖多时分批轮查（≤10 个每分钟全查，约 1200 个同时待开奖也能保证每帖 2 小时内查一次），
   避免烧穿免费版 list 1000 次/天、write 1000 次/天的额度。
 
-## 部署
+## 部署（服务器版）
 
-### 前置
-1. 一个 Cloudflare 账号（免费版即可）。
-2. 在论坛的 Connect 授权站注册应用，拿到 `client_id` / `client_secret`，
-   回调地址填 `https://<你的域名>/oauth/callback`，scope 填 `openid profile`。
-3. 改 `worker.js` 顶部常量：`CLIENT_ID`、`ISSUER`、`FORUM`、`SITE`、`REDIRECT_URI`。
+要求 Node.js >= 22（自带 node:sqlite），零依赖，不用 npm install。完整环境变量说明见 [server/README.md](server/README.md)。
 
-### 方式一：deploy.py（Cloudflare API）
 ```bash
-export CLOUDFLARE_API_TOKEN=<你的 API Token>   # 权限：Workers Scripts Edit + Workers KV Storage Edit
-export CLOUDFLARE_ACCOUNT_ID=<你的账号 ID>
-export LOTTERY_HOSTNAME=lottery.example.com     # 可选，自定义域名（需已在该账号下托管 zone）
-export LOTTERY_ZONE=example.com                # 可选，配合上面
-python3 deploy.py
-```
-脚本会：创建/复用 KV 命名空间并绑定 `LOTTERY_KV`、上传 Worker、设置每分钟 cron、绑定自定义域名。
-首次部署后还需在 Cloudflare 后台给 Worker 添加两个 Secret：
-- `SESSION_SECRET`：随机长字符串（会话签名 + 加密密钥，生成后不要改，改了旧奖品解不开）
-- `CLIENT_SECRET`：Connect 应用的 client_secret
-
-### 方式二：wrangler
-```bash
-cp wrangler.toml.example wrangler.toml   # 改 KV namespace id 和域名
-wrangler kv namespace create LOTTERY_KV
-wrangler secret put SESSION_SECRET
-wrangler secret put CLIENT_SECRET
-wrangler deploy
+cd server
+SESSION_SECRET=<redacted>
+SITE=https://lottery.example.com \
+FORUM=https://forum.example.com \
+ISSUER=https://connect.example.com \
+CLIENT_ID=你的OAuth应用ID \
+CLIENT_SECRET=<redacted>
+PORT=3000 \
+node server.js
 ```
 
-### 注意事项
-- `SESSION_SECRET` 一旦投入使用不要更换：已加密的奖品、种子、奖品池都靠它解密。
-- 免费版 Cron 触发器全账号共 5 个名额，本项目占 1 个（每分钟）。
-- 进度图 `/badge/<id>.svg` 有 60 秒缓存，贴到论坛后进度最多延迟一分钟。
+反向代理（Nginx/Caddy）把域名指向 3000 端口即可；进程守护可用 systemd / pm2。`SESSION_SECRET` 一旦投入使用不要更换，改了已存奖品解不开。
 
 ## API 一览
 
