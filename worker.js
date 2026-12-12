@@ -2003,12 +2003,12 @@ ${banner}
 <div class="cols">
 <div class="col stickyCol">
   <div class="card">
-    <div class="row" style="align-items:end">
-      <div><label style="margin-top:0">配置模板</label>
+    <div>
+      <div><label style="margin-top:0;white-space:nowrap">配置模板</label>
         <select id="templateSelect" style="width:100%;background:#0d0d0d;border:1px solid #333;border-radius:8px;color:#fff;padding:11px 12px;font-size:15px">
           <option value="">选择模板套用…</option>
         </select></div>
-      <div style="flex:none;display:flex;gap:8px">
+      <div style="display:flex;gap:8px;flex-wrap:wrap;margin-top:10px">
         <button class="btn ghost" id="saveTemplateBtn" style="margin:0;padding:10px 16px">存为模板</button>
         <button class="btn ghost" id="deleteTemplateBtn" style="margin:0;padding:10px 16px">删模板</button>
         <button class="btn ghost" id="shareCfgBtn" style="margin:0;padding:10px 16px">复制配置链接</button>
@@ -2076,11 +2076,11 @@ ${banner}
       <div><label>只抽前 N 楼（0 不限）</label><input type="number" id="maxFloor" value="0" min="0"></div>
     </div>
     <div class="checks">
-      <label><input type="checkbox" id="weighted"> 按点赞权重抽奖</label>
-<label>尾数玩法（选填，填 0-9：楼层尾号命中的优先中奖，留空为随机抽）</label>
-<input type="number" id="tailDigit" min="0" max="9" placeholder="留空为随机抽">
-      <label><input type="checkbox" id="excludeEdited"> 排除编辑过的回复</label>
+      <label style="white-space:nowrap"><input type="checkbox" id="weighted"> 按点赞权重抽奖</label>
+      <label style="white-space:nowrap"><input type="checkbox" id="excludeEdited"> 排除编辑过的回复</label>
     </div>
+    <label>尾数玩法（选填，填 0-9：楼层尾号命中的优先中奖，留空为随机抽）</label>
+    <input type="number" id="tailDigit" min="0" max="9" placeholder="留空为随机抽">
     <div class="row">
       <div><label>注册天数门槛（防小号）</label>
         <select id="minAccountDays" style="width:100%;background:#0d0d0d;border:1px solid #333;border-radius:8px;color:#fff;padding:11px 12px;font-size:15px">
