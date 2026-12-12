@@ -737,6 +737,13 @@ async function handlePool(env, req) {
     await putPoolCats(env, session.username, cats);
     return json({ ok: true, count: poolTotal(cats), categories: poolCatList(cats), added: lines.length, category });
   }
+  if (body.action === "create_category") {
+    if (cats[category]) return json({ ok: false, error: `分类「${category}」已存在` }, 400);
+    if (Object.keys(cats).length >= 20) return json({ ok: false, error: "奖品分类最多 20 个" }, 400);
+    cats[category] = [];
+    await putPoolCats(env, session.username, cats);
+    return json({ ok: true, count: poolTotal(cats), categories: poolCatList(cats), category });
+  }
   if (body.action === "clear") {
     if (body.category) delete cats[category];
     else for (const k of Object.keys(cats)) delete cats[k];
@@ -3182,6 +3189,7 @@ ${navHtml("panel", userNav(session))}
     </select>
     <input type="text" id="poolCategoryNew" placeholder="新分类名，如：月卡 CDK、兑换码" style="${poolCats.length ? "display:none;" : ""}margin-top:8px">
     <textarea id="poolText" style="min-height:80px" placeholder="一行一份奖品，粘贴进来点添加"></textarea>
+    <button class="btn ghost" id="poolCreateCatBtn">只创建分类</button>
     <button class="btn ghost" id="poolAddBtn">添加到该分类</button>
     <button class="btn ghost" id="poolClearBtn">清空该分类</button>
     <label>库存预警数量（低于这个数时面板提示并 Webhook 通知，0 为不预警）</label>
@@ -3291,6 +3299,17 @@ $('poolCategory').addEventListener('change',function(){
   $('poolCategoryNew').style.display=this.value==='__new__'?'':'none';
   if(this.value==='__new__')$('poolCategoryNew').focus();
 });
+$('poolCreateCatBtn').onclick=async()=>{
+  const sel=$('poolCategory');
+  if(sel.value!=='__new__'){sel.value='__new__';$('poolCategoryNew').style.display='';$('poolCategoryNew').focus();
+    $('poolMsg').textContent='填新分类名，再点「只创建分类」。';return;}
+  const category=$('poolCategoryNew').value.trim();
+  if(!category){$('poolMsg').textContent='先填分类名';$('poolCategoryNew').focus();return;}
+  const d=await (await fetch('/api/pool',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({action:'create_category',category})})).json();
+  if(d.ok){renderPoolCats(d.categories,category);$('poolCategoryNew').value='';
+    $('poolMsg').innerHTML='<span class="ok">分类「'+escapeHtml(category)+'」已创建，之后往里面添加奖品就行。</span>';}
+  else $('poolMsg').innerHTML='<span class="err">'+escapeHtml(d.error||'创建失败')+'</span>';
+};
 $('poolAddBtn').onclick=async()=>{
   const text=$('poolText').value.trim();
   const category=poolCategoryValue();
