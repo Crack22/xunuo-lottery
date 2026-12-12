@@ -1101,15 +1101,17 @@ const server = createServer(async (req, res) => {
         const w = r.winners.find((x) => x.username.toLowerCase() === session.username.toLowerCase());
         if (!w) throw new Error("你不是本次中奖人");
         if (!w.prize_enc) throw new Error("楼主还没填奖品");
-        if (!w.claimed) {
+        const prize = decrypt(w.prize_enc);
+        const firstClaim = !w.claimed;
+        if (firstClaim) {
           w.claimed = true; w.claimed_at = new Date().toISOString();
           saveDrawState(r);
           audit(session.username, "claim", r.id);
           notify(r.host, `🎁 @${session.username} 已领取「${r.topic_title}」的奖品`, `/r/${r.id}`);
         }
         db.exec("COMMIT");
-        pushExternal(r.host, "claimed", `🎁 @${session.username} 已领取「${r.topic_title}」的奖品`);
-        return json(res, { ok: true, prize: decrypt(w.prize_enc) });
+        if (firstClaim) pushExternal(r.host, "claimed", `🎁 @${session.username} 已领取「${r.topic_title}」的奖品`);
+        return json(res, { ok: true, prize, repeat: !firstClaim });
       } catch (e) { db.exec("ROLLBACK"); throw e; }
     }
     if (path === "/api/save-prizes" && req.method === "POST") {
