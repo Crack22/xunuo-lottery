@@ -600,15 +600,27 @@ async function syncUnclaimed(env, record, prizes) {
   }
 }
 
+// draw:index 存全部开奖 id，避免每次 list（免费版 list 每天只有 1000 次）
+async function getDrawIds(env) {
+  const raw = await env.LOTTERY_KV.get("draw:index");
+  if (raw) { try { return JSON.parse(raw); } catch {} }
+  const list = await env.LOTTERY_KV.list({ prefix: "draw:", limit: 1000 });
+  const ids = list.keys.map((k) => k.name.slice(5)).filter((x) => x !== "index");
+  await env.LOTTERY_KV.put("draw:index", JSON.stringify(ids));
+  return ids;
+}
+async function addDrawIndex(env, id) {
+  const ids = await getDrawIds(env);
+  if (!ids.includes(id)) { ids.push(id); await env.LOTTERY_KV.put("draw:index", JSON.stringify(ids.slice(-500))); }
+}
 async function findDrawByTopic(env, topicId) {
   const indexed = await env.LOTTERY_KV.get("topic:" + topicId);
   if (indexed) {
     const raw = await env.LOTTERY_KV.get("draw:" + indexed);
     if (raw) return JSON.parse(raw);
   }
-  const list = await env.LOTTERY_KV.list({ prefix: "draw:", limit: 100 });
-  for (const k of list.keys) {
-    const raw = await env.LOTTERY_KV.get(k.name);
+  for (const id of await getDrawIds(env)) {
+    const raw = await env.LOTTERY_KV.get("draw:" + id);
     if (!raw) continue;
     const r = JSON.parse(raw);
     if (r.topic_id === topicId) {
@@ -1020,6 +1032,7 @@ async function createDrawInner(env, { topicId, topic, op, drawnBy, count, partic
     unclaimed_limit: unclaimedLimit || 0,
   };
   await env.LOTTERY_KV.put("draw:" + id, JSON.stringify(record));
+  await addDrawIndex(env, id);
   for (const w of winners) {
     await pushNotify(env, w.username, `🎉 你在「${topic.title}」中奖了，去领取奖品`, "/r/" + id);
   }
@@ -3509,10 +3522,9 @@ async function verifyDraw(btn){
 }
 
 async function listDraws(env, limit = 50) {
-  const list = await env.LOTTERY_KV.list({ prefix: "draw:", limit: 100 });
   const draws = [];
-  for (const k of list.keys) {
-    const v = await env.LOTTERY_KV.get(k.name);
+  for (const id of await getDrawIds(env)) {
+    const v = await env.LOTTERY_KV.get("draw:" + id);
     if (!v) continue;
     const r = JSON.parse(v);
     draws.push({
@@ -3537,10 +3549,9 @@ async function listDrawRecords(env, limit = 100) {
   if (_drawCache.records && Date.now() - _drawCache.at < 60000) {
     return _drawCache.records.slice(0, limit);
   }
-  const list = await env.LOTTERY_KV.list({ prefix: "draw:", limit: 100 });
   const records = [];
-  for (const k of list.keys) {
-    const v = await env.LOTTERY_KV.get(k.name);
+  for (const id of await getDrawIds(env)) {
+    const v = await env.LOTTERY_KV.get("draw:" + id);
     if (v) records.push(JSON.parse(v));
   }
   records.sort((a, b) => b.created_at.localeCompare(a.created_at));
@@ -5057,10 +5068,9 @@ export default {
       if (path === "/api/my-draws") {
         const s = await getSession(env, req);
         if (!s) return json({ ok: false }, 401);
-        const list = await env.LOTTERY_KV.list({ prefix: "draw:", limit: 100 });
         const draws = [];
-        for (const k of list.keys) {
-          const v = await env.LOTTERY_KV.get(k.name);
+        for (const id of await getDrawIds(env)) {
+          const v = await env.LOTTERY_KV.get("draw:" + id);
           if (!v) continue;
           const r = JSON.parse(v);
           if (r.drawn_by.toLowerCase() === s.username.toLowerCase()) {
