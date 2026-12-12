@@ -19,6 +19,7 @@ if (!SESSION_SECRET || SESSION_SECRET.length < 16) {
 
 // ---------- 数据库（SQLite 事务保证一致性） ----------
 const db = new DatabaseSync(process.env.DB_PATH || "lottery.db");
+db.exec("PRAGMA journal_mode=WAL; PRAGMA busy_timeout=5000;");
 db.exec(`
 CREATE TABLE IF NOT EXISTS draws (
   id TEXT PRIMARY KEY, topic_id INTEGER UNIQUE, topic_title TEXT, host TEXT,
@@ -70,17 +71,21 @@ function decrypt(blob) {
 }
 // 与 Cloudflare 版共用的抽奖核心算法：SHA-256 展开随机流 + Fisher-Yates（拒绝采样）
 function seededShuffle(list, seed) {
+  // 与 Cloudflare 版完全一致：SHA-256(seed:counter) 字节流读 32 位大端整数，
+  // 32 位拒绝采样，Fisher-Yates 从尾到头。同名单同种子两版结果一致。
   const a = [...list];
-  let counter = 0, buf = [];
-  const nextByte = () => {
-    if (!buf.length) buf = [...createHash("sha256").update(`${seed}:${counter++}`).digest()];
-    return buf.shift();
+  let counter = 0, buf = Buffer.alloc(0), pos = 0;
+  const nextU32 = () => {
+    if (pos + 4 > buf.length) { buf = createHash("sha256").update(`${seed}:${counter++}`).digest(); pos = 0; }
+    const v = buf.readUInt32BE(pos); pos += 4; return v;
+  };
+  const randBelow = (n) => {
+    const limit = Math.floor(4294967296 / n) * n;
+    let v; do { v = nextU32(); } while (v >= limit);
+    return v % n;
   };
   for (let i = a.length - 1; i > 0; i--) {
-    const max = 256 - (256 % (i + 1));
-    let v = nextByte();
-    while (v >= max) v = nextByte();
-    const j = v % (i + 1);
+    const j = randBelow(i + 1);
     [a[i], a[j]] = [a[j], a[i]];
   }
   return a;
@@ -122,7 +127,8 @@ async function verifyIdToken(idToken, nonce) {
   const ok = await crypto.subtle.verify("RSASSA-PKCS1-v1_5", key,
     Buffer.from(s, "base64url"), Buffer.from(`${h}.${p}`));
   if (!ok) throw new Error("签名无效");
-  if (payload.iss !== ISSUER || payload.aud !== CLIENT_ID) throw new Error("iss/aud 不匹配");
+  const auds = Array.isArray(payload.aud) ? payload.aud : [payload.aud];
+  if (payload.iss !== ISSUER || !auds.includes(CLIENT_ID)) throw new Error("iss/aud 不匹配");
   if (payload.exp < Date.now() / 1000) throw new Error("token 过期");
   if (payload.iat > Date.now() / 1000 + 300) throw new Error("iat 异常");
   if (nonce && payload.nonce !== nonce) throw new Error("nonce 不匹配");
@@ -141,8 +147,9 @@ async function buildParticipants(topic, opts) {
   const stream = topic.post_stream.stream || [];
   for (let i = 0; i < stream.length; i += 20) {
     const ids = stream.slice(i, i + 20).map((id) => `post_ids[]=${id}`).join("&");
-    const r = await fetch(`${FORUM}/t/${topic.id}/posts.json?${ids}`);
-    if (r.ok) posts.push(...(await r.json()).post_stream.posts);
+    const r = await fetch(`${FORUM}/t/${topic.id}/posts.json?${ids}`, { signal: AbortSignal.timeout(10000) });
+    if (!r.ok) throw new Error("参与名单获取不完整，已中止开奖，请稍后重试");
+    posts.push(...(await r.json()).post_stream.posts);
   }
   const keywords = (opts.keyword || "").split(/\s+/).filter(Boolean);
   const exclude = new Set((opts.exclude || "").split(/[\s,，]+/).filter(Boolean).map((x) => x.toLowerCase()));
@@ -196,10 +203,10 @@ async function createDraw({ topic, op, host, participants, count, opts, seed, se
     }
     db.prepare(`INSERT INTO draws(id,topic_id,topic_title,host,seed,seed_commitment,drand_round,drand_randomness,drand_ok,participants_hash,rules_hash,participant_count,count,prize_desc,participants,winners,backups,created_at)
       VALUES(@id,@topic_id,@topic_title,@host,@seed,@seed_commitment,@drand_round,@drand_randomness,@drand_ok,@participants_hash,@rules_hash,@participant_count,@count,@prize_desc,@participants,@winners,@backups,@created_at)`).run(record);
+    audit(host, "draw", id);
+    for (const w of winners) notify(w.username, `🎉 你在「${topic.title}」中奖了`, `/r/${id}`);
     db.exec("COMMIT");
   } catch (e) { db.exec("ROLLBACK"); throw e; }
-  audit(host, "draw", id);
-  for (const w of winners) notify(w.username, `🎉 你在「${topic.title}」中奖了`, `/r/${id}`);
   return record;
 }
 function notify(username, text, link) {
@@ -219,8 +226,11 @@ const json = (res, data, status = 200) => {
   res.writeHead(status, { "Content-Type": "application/json; charset=utf-8" });
   res.end(JSON.stringify(data));
 };
-const readBody = (req) => new Promise((resolve) => {
-  let data = ""; req.on("data", (c) => (data += c)); req.on("end", () => resolve(JSON.parse(data || "{}")));
+const readBody = (req) => new Promise((resolve, reject) => {
+  let data = "", size = 0;
+  req.on("data", (c) => { size += c.length; if (size > 1024 * 1024) { reject(new Error("请求体过大")); req.destroy(); } else data += c; });
+  req.on("end", () => { try { resolve(JSON.parse(data || "{}")); } catch { reject(new Error("请求格式不对")); } });
+  req.on("error", reject);
 });
 
 // ---------- 路由 ----------
@@ -232,27 +242,29 @@ const server = createServer(async (req, res) => {
     if (path === "/login") {
       const nonce = randomBytes(16).toString("hex");
       const state = randomBytes(16).toString("hex");
+      const verifier = randomBytes(32).toString("base64url");
+      const challenge = createHash("sha256").update(verifier).digest("base64url");
       res.writeHead(302, {
-        "Set-Cookie": `oauth=${nonce}.${state}; HttpOnly; Path=/; Max-Age=600`,
-        Location: `${ISSUER}/oauth/authorize?response_type=code&client_id=${CLIENT_ID}&redirect_uri=${encodeURIComponent(SITE + "/oauth/callback")}&scope=openid%20profile&nonce=${nonce}&state=${state}`,
+        "Set-Cookie": `oauth=${nonce}.${state}.${verifier}; HttpOnly; Secure; SameSite=Lax; Path=/; Max-Age=600`,
+        Location: `${ISSUER}/oauth/authorize?response_type=code&client_id=${CLIENT_ID}&redirect_uri=${encodeURIComponent(SITE + "/oauth/callback")}&scope=openid%20profile&nonce=${nonce}&state=${state}&code_challenge=${challenge}&code_challenge_method=S256`,
       });
       return res.end();
     }
     if (path === "/oauth/callback") {
-      const [nonce, state] = (req.headers.cookie || "").match(/oauth=([^;]+)/)?.[1]?.split(".") || [];
+      const [nonce, state, verifier] = (req.headers.cookie || "").match(/oauth=([^;]+)/)?.[1]?.split(".") || [];
       if (url.searchParams.get("state") !== state) throw new Error("state 不匹配");
       const tokenRes = await fetch(`${ISSUER}/oauth/token`, {
         method: "POST", headers: { "Content-Type": "application/x-www-form-urlencoded" },
         body: new URLSearchParams({
           grant_type: "authorization_code", code: url.searchParams.get("code"),
-          redirect_uri: SITE + "/oauth/callback", client_id: CLIENT_ID, client_secret: CLIENT_SECRET,
+          redirect_uri: SITE + "/oauth/callback", client_id: CLIENT_ID, client_secret: CLIENT_SECRET, code_verifier: verifier || "",
         }),
       });
       const tokens = await tokenRes.json();
       const payload = await verifyIdToken(tokens.id_token, nonce);
       const username = payload.preferred_username || payload.name || payload.sub;
       res.writeHead(302, {
-        "Set-Cookie": `session=${signSession(username)}; HttpOnly; Path=/; Max-Age=2592000`,
+        "Set-Cookie": `session=${signSession(username)}; HttpOnly; Secure; SameSite=Lax; Path=/; Max-Age=2592000`,
         Location: "/",
       });
       return res.end();
@@ -296,7 +308,7 @@ const server = createServer(async (req, res) => {
       if (!participants.length) return json(res, { ok: false, error: "没有有效参与者" }, 400);
       const record = await createDraw({
         topic, op, host: session.username, participants,
-        count: Math.min(Number(body.count) || 1, participants.length), opts: body,
+        count: Math.max(1, Math.min(100, participants.length, Math.floor(Number(body.count)) || 1)), opts: body,
       });
       return json(res, { ok: true, id: record.id });
     }
