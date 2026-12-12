@@ -1637,7 +1637,7 @@ async function maybeAutoDraw(env, auto) {
       record.prize_assign_failed = true;
       record.prizes_enc = auto.prizes_enc;
       await env.LOTTERY_KV.put("draw:" + record.id, JSON.stringify(record));
-      await notifyUser(env, auto.created_by, "⚠️ 自动开奖奖品分配失败，请到结果页手动填奖品：" + record.topic_title, "/r/" + record.id).catch(() => {});
+      await pushNotify(env, auto.created_by, "⚠️ 自动开奖奖品分配失败，请到结果页手动填奖品：" + record.topic_title, "/r/" + record.id).catch(() => {});
     }
   }
   await env.LOTTERY_KV.delete("auto:" + auto.topic_id);
