@@ -3939,17 +3939,6 @@ return badges.length? badges.map((b) => `<div class="winner">${b}</div>`).join("
 <div class="card"><b>欧皇榜（中奖次数）</b>
   ${lucky.length ? lucky.map(([u, c, parts, rate], i) => `<div class="winner"><span class="floor">${i + 1}</span>@${esc(u)} <span class="muted">中奖 ${c} 次 · 参与 ${parts} 次 · 中奖率 ${rate}%</span></div>`).join("") : `<p class="muted">暂无数据</p>`}
   </div>
-  <div class="card"><b>最近开奖</b>
-  ${records.slice(0, 5).length ? records.slice(0, 5).map((r) => `<div class="winner"><a href="/r/${r.id}">${esc(r.topic_title)}</a> <span class="muted">@${esc(r.drawn_by)} 开奖 · ${r.participants_count} 人参与 · 中奖 ${r.winners.map((w) => "@" + esc(w.username)).join(" ")}</span></div>`).join("") : `<p class="muted">暂无开奖记录</p>`}
-  </div>
-</div>
-<div class="col">
-  <div class="card"><b>开奖大户榜（开启抽奖次数）</b>${rankRows(top(hostCount), "次")}</div>
-  <div class="card"><b>参与达人榜（参与次数）</b>${rankRows(top(partCount), "次")}</div>
-</div>
-</div>
-<div class="cols">
-<div class="col">
   <div class="card"><b>中奖概率模拟器</b>
     <div class="row">
       <div><label>参与人数</label><input type="number" id="simPool" value="50" min="1"></div>
@@ -3960,6 +3949,11 @@ return badges.length? badges.map((b) => `<div class="winner">${b}</div>`).join("
   </div>
 </div>
 <div class="col">
+  <div class="card"><b>开奖大户榜（开启抽奖次数）</b>${rankRows(top(hostCount), "次")}</div>
+  <div class="card"><b>参与达人榜（参与次数）</b>${rankRows(top(partCount), "次")}</div>
+  <div class="card"><b>最近开奖</b>
+  ${records.slice(0, 5).length ? records.slice(0, 5).map((r) => `<div class="winner"><a href="/r/${r.id}">${esc(r.topic_title)}</a> <span class="muted">@${esc(r.drawn_by)} 开奖 · ${r.participants_count} 人参与 · 中奖 ${r.winners.map((w) => "@" + esc(w.username)).join(" ")}</span></div>`).join("") : `<p class="muted">暂无开奖记录</p>`}
+  </div>
   <div class="card"><b>数据导出</b>
     <p class="muted">把最近 ${totalDraws} 次开奖记录导出成 CSV，自己分析用。</p>
     <button class="btn ghost" onclick="exportAllCsv()">导出全站开奖 CSV</button>
