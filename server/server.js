@@ -234,7 +234,13 @@ const readBody = (req) => new Promise((resolve, reject) => {
 });
 
 // ---------- 路由 ----------
+const rateMap = new Map();
 const server = createServer(async (req, res) => {
+  const ip = req.socket.remoteAddress || "?";
+  const now = Date.now();
+  const hits = (rateMap.get(ip) || []).filter((t) => now - t < 60000);
+  if (hits.length >= 120) { res.writeHead(429); return res.end("请求太频繁"); }
+  hits.push(now); rateMap.set(ip, hits);
   const url = new URL(req.url, SITE);
   const path = url.pathname;
   try {
@@ -353,9 +359,9 @@ const server = createServer(async (req, res) => {
       const body = await readBody(req);
       const items = String(body.items || "").split("\n").map((x) => x.trim()).filter(Boolean).slice(0, 500);
       const insert = db.prepare("INSERT INTO prize_pool(host,category,item_enc) VALUES(?,?,?)");
-      db.exec("BEGIN");
-      for (const item of items) insert.run(session.username, body.category || "默认库存", encrypt(item));
-      db.exec("COMMIT");
+      db.exec("BEGIN IMMEDIATE");
+      try { for (const item of items) insert.run(session.username, body.category || "默认库存", encrypt(item)); db.exec("COMMIT"); }
+      catch (e) { db.exec("ROLLBACK"); throw e; }
       audit(session.username, "pool_add", String(items.length));
       return json(res, { ok: true, added: items.length });
     }
