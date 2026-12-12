@@ -12,10 +12,10 @@
 
 ---
 
-## 两个版本
+## 两个版本（Fork 部署选一个）
 
-- **Cloudflare 版（本仓库根目录）**：单文件 Worker + KV，免费版可直接部署，功能齐全，适合单论坛小规模社区。
-- **服务器版（[server/](server/README.md)）**：Node.js + SQLite 零依赖可部署代码，`node server.js` 直接跑，数据库事务保证不重复开奖/发奖；[ideal/](ideal/README.md) 是更进一步的生产级架构蓝图。
+- **Cloudflare 版（[cf/](cf/README.md)）**：单文件 Worker + KV，免费版可直接部署，功能齐全，适合单论坛小规模社区。
+- **服务器版（[server/](server/README.md)）**：Node.js + SQLite 零依赖可部署代码，`node server.js` 直接跑，数据库事务保证不重复开奖/发奖。
 
 ---
 
