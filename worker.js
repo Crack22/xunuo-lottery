@@ -1761,6 +1761,8 @@ async function handleSettings(env, req) {
       settings.cf_kv_ns = String(body.cf_kv_ns).trim().slice(0, 64);
     }
     if (prevTg.follow_hosts) settings.follow_hosts = prevTg.follow_hosts;
+    if (prevTg.favorites) settings.favorites = prevTg.favorites;
+    settings.announcement = String(body.announcement || prevTg.announcement || "").slice(0, 100);
     if (prevTg.blacklist_public) settings.blacklist_public = true;
     if (body.blacklist_public !== undefined) settings.blacklist_public = !!body.blacklist_public;
     if (prevTg.pool_on_cf) settings.pool_on_cf = true;
@@ -3153,7 +3155,8 @@ function copyReplyTemplate(btn){
 ${(r.predict_hits || []).length ? `<p>预测命中：${r.predict_hits.map((x) => `@${esc(x.username)}（#${x.floor} 楼）`).join("、")}</p>` : ""}
 <p class="muted">短链：<a href="/s/${r.id}">${esc(SITE.replace("https://", ""))}/s/${r.id}</a>
 <button class="btn ghost" onclick="copyAllResult(this)">一键复制全部（名单+短链+公布文案）</button>
-<button class="btn ghost" onclick="makeWinnerPoster()">生成中奖海报</button></p>
+<button class="btn ghost" onclick="makeWinnerPoster()">生成中奖海报</button>
+<a class="btn ghost" style="display:inline-block;text-decoration:none" target="_blank" href="https://t.me/share/url?url=${encodeURIComponent(SITE + "/s/" + r.id)}&text=${encodeURIComponent("🎉 抽奖结果公布：" + r.topic_title)}">分享到 TG</a></p>
 <script>
 function makeWinnerPoster(){
   const winners=${JSON.stringify(r.winners.map((w) => ({ floor: w.floor, username: w.username, avatar: w.avatar || "" }))).replace(/</g, "\u003c")};
@@ -3679,7 +3682,44 @@ ${navHtml("join")}
     <div><input type="text" id="partSearch" placeholder="搜索用户名，找找自己在不在"></div>
     <div><input type="number" id="floorJump" placeholder="输入楼层号定位"></div>
   </div>
-  <p><button class="btn ghost" onclick="makePartImage()">生成参与名单图片</button></p>
+  <p><button class="btn ghost" onclick="makePartImage()">生成参与名单图片</button>
+  <button class="btn ghost" onclick="makeCountdownPoster()">生成倒计时海报</button></p>
+  <div class="card"><b>留言墙</b><div id="wallList"><p class="muted">加载中…</p></div>
+  <div class="row"><div><input type="text" id="wallInput" placeholder="留一句话（100 字内）"></div>
+  <div style="flex:0 0 auto"><button class="btn" onclick="postWall()">留言</button></div></div></div>
+<script>
+async function loadWall(){
+  const d=await (await fetch('/api/wall?topic=${topicId}')).json();
+  const el=document.getElementById('wallList');
+  el.innerHTML=d.ok&&d.messages.length?d.messages.map(m=>'<div class="winner">@'+m.username.replace(/</g,'&lt;')+' <span class="muted">'+m.text.replace(/</g,'&lt;')+'</span></div>').join(''):'<p class="muted">还没有留言，来抢沙发。</p>';
+}
+async function postWall(){
+  const text=document.getElementById('wallInput').value.trim();
+  if(!text)return;
+  const d=await (await fetch('/api/wall',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({topic:'${topicId}',text})})).json();
+  if(d.ok){document.getElementById('wallInput').value='';loadWall();}
+  else alert(d.error||'留言失败');
+}
+loadWall();
+function makeCountdownPoster(){
+  const c=document.createElement('canvas');c.width=900;c.height=600;
+  const x=c.getContext('2d');
+  x.fillStyle='#0a0a0a';x.fillRect(0,0,900,600);
+  x.strokeStyle='#c9a86a';x.lineWidth=4;x.strokeRect(24,24,852,552);
+  x.textAlign='center';
+  x.fillStyle='#c9a86a';x.font='700 52px sans-serif';x.fillText('🎁 抽奖进行中',450,120);
+  x.fillStyle='#eee';x.font='34px sans-serif';
+  const title=document.querySelector('h1')?document.querySelector('h1').textContent.trim():'';
+  x.fillText(title.slice(0,26),450,200);
+  const cd=document.querySelector('.countdown');
+  x.fillStyle='#c9a86a';x.font='700 64px sans-serif';
+  x.fillText(cd&&cd.textContent?cd.textContent:'等你来参与',450,330);
+  x.fillStyle='#999';x.font='28px sans-serif';
+  x.fillText(location.host+'/join/${topicId}',450,470);
+  x.fillText('許諾抽奖',450,530);
+  const a=document.createElement('a');a.href=c.toDataURL('image/png');a.download='抽奖海报.png';a.click();
+}
+</script>
 <script>
 document.getElementById('floorJump').addEventListener('change',function(){
   const f=parseInt(this.value);
@@ -3779,7 +3819,7 @@ lastLabel = label;
 <div class="card">
 <div><a href="${esc(a.topic_url)}" target="_blank"><b>${esc(a.topic_title)}</b></a></div>
   ${a.prize_desc ? `<p>奖品：<span class="prizeDesc">${esc(a.prize_desc)}</span></p>` : ""}
-  <p class="muted">楼主 @${esc(a.op)}${reputationOf(records, a.op) !== null ? `（信誉分 ${reputationOf(records, a.op)}）` : ""} <a href="#" onclick="subscribeHost('${esc(a.op)}',this);return false">订阅楼主</a> · ${progress}${(() => {
+  <p class="muted">楼主 @${esc(a.op)}${reputationOf(records, a.op) !== null ? `（信誉分 ${reputationOf(records, a.op)}）` : ""} <a href="#" onclick="subscribeHost('${esc(a.op)}',this);return false">订阅楼主</a> <a href="#" onclick="favoriteTopic(${a.topic_id},this);return false">☆ 收藏</a> · ${progress}${(() => {
       const hist = a.history || [];
       if (!a.threshold || hist.length < 2 || a.current >= a.threshold) return "";
       const first = hist[0], last = hist[hist.length - 1];
@@ -3801,6 +3841,11 @@ ${navHtml("join")}
 <p class="muted">点标题去论坛原帖回复即可参与（每人只算一次${autos.some((a) => a.keyword) ? "，标了关键词的帖子回复要包含关键词才有效" : ""}）。满人后系统自动开奖，一般几分钟内，最多 2 小时。${total > autos.length ? `共 ${total} 个正在进行，只显示最近设置的 ${autos.length} 个。` : ""}</p>
 <div class="cardGrid">${rows}</div>
 <script>
+async function favoriteTopic(tid,el){
+  const d=await (await fetch('/api/favorite',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({topic:String(tid)})})).json();
+  el.textContent=d.ok?(d.favorited?'★ 已收藏':'☆ 收藏'):(d.error||'收藏失败');
+  if(window.toast)toast(d.ok?(d.favorited?'已收藏，开奖前提醒你':'已取消收藏'):(d.error||'收藏失败'));
+}
 async function subscribeHost(host,el){
   const d=await (await fetch('/api/follow',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({host})})).json();
   el.textContent=d.ok?(d.following?'已订阅 ✓':'订阅楼主'):(d.error||'订阅失败');
@@ -3874,12 +3919,16 @@ function panelPage(session, { draws, won, autos, stats, settings, poolCount, poo
   const totalWinners = draws.reduce((s, r) => s + r.count, 0);
   const totalParticipants = draws.reduce((s, r) => s + r.participants_count, 0);
   const expiredCount = stats.unclaimed.filter((e) => unclaimedExpired(e)).length;
+  const lastPoolAdd = (poolLog || []).find((e) => e.action === "add");
+  const poolStale = poolCount > 0 && lastPoolAdd && Date.now() - Date.parse(lastPoolAdd.at) > 90 * 86400000;
   const overview = `<div class="card"><div class="row">
     <div><div style="font-size:24px;color:#c9a86a;font-weight:700">${autos.length}</div><div class="muted">待自动开奖</div></div>
     <div><div style="font-size:24px;color:#c9a86a;font-weight:700">${stats.unclaimed.length}</div><div class="muted">未领奖品</div></div>
     <div><div style="font-size:24px;color:#c9a86a;font-weight:700">${poolCount}</div><div class="muted">奖品池库存</div></div>
     <div><div style="font-size:24px;color:#c9a86a;font-weight:700">${(settings.follow_hosts || []).length}</div><div class="muted">我的订阅</div></div>
-  </div>${(settings.follow_hosts || []).length ? `<p class="muted" style="margin-top:8px">已订阅楼主：${settings.follow_hosts.map((h) => `<a href="/u/${encodeURIComponent(h)}">@${esc(h)}</a>`).join("、")}（TA 开新抽奖时站内通知+TG 推送）</p>` : ""}</div>`;
+  </div>${poolStale ? `<p class="muted" style="margin-top:8px;color:#c9a86a">奖品池库存已超过 90 天没补充了，记得检查是否过期。</p>` : ""}
+  ${(settings.favorites || []).length ? `<p class="muted" style="margin-top:8px">我收藏的抽奖：${settings.favorites.map((tid) => `<a href="/join/${esc(tid)}">帖子 ${esc(tid)}</a>`).join("、")}</p>` : ""}
+  ${(settings.follow_hosts || []).length ? `<p class="muted" style="margin-top:8px">已订阅楼主：${settings.follow_hosts.map((h) => `<a href="/u/${encodeURIComponent(h)}">@${esc(h)}</a>`).join("、")}（TA 开新抽奖时站内通知+TG 推送）</p>` : ""}</div>`;
   const autoRows = autos.length ? autos.map((a) => {
     const tierText = a.tiers?.length
       ? a.tiers.map((t) => `${esc(t.name)} ${t.count} 人`).join(" · ")
@@ -3995,6 +4044,8 @@ document.getElementById('poolFile').addEventListener('change',function(){
   </div>
   <div class="card"><b>我的默认设置</b>
     <p class="muted">默认中奖人数 ${settings.count || 1} · 满人数开奖 ${settings.threshold || 10} 人${settings.keyword ? ` · 关键词「${esc(settings.keyword)}」` : ""}。在首页改好数值后点「保存默认设置」更新。</p>
+    <label>楼主公告（显示在你的主页，100 字内）</label>
+    <input type="text" id="announcement" maxlength="100" value="${esc(settings.announcement || "")}" placeholder="比如：每周五晚开奖，欢迎订阅">
     <label>黑名单用户名（空格或逗号分隔，在你所有抽奖里自动排除）</label>
     <textarea id="blacklist" style="min-height:60px" placeholder="例如：user1 user2">${esc((settings.blacklist || []).join(" "))}</textarea>
     <button class="btn ghost" id="saveBlacklistBtn">保存设置</button>
@@ -4140,7 +4191,7 @@ $('drawSearch').addEventListener('input',function(){
 $('saveBlacklistBtn').onclick=async()=>{
   const cur=await (await fetch('/api/settings')).json();
   const s=cur.ok?cur.settings:{};
-  const body={count:s.count||1,keyword:s.keyword||'',exclude:s.exclude||'',threshold:s.threshold||10,blacklist:$('blacklist').value.trim(),webhook:$('webhook').value.trim(),pool_warn:parseInt(document.getElementById('poolWarn')?.value)||0,
+  const body={count:s.count||1,keyword:s.keyword||'',exclude:s.exclude||'',threshold:s.threshold||10,blacklist:$('blacklist').value.trim(),announcement:document.getElementById('announcement')?document.getElementById('announcement').value:'',webhook:$('webhook').value.trim(),pool_warn:parseInt(document.getElementById('poolWarn')?.value)||0,
     tg_token:document.getElementById('tgToken')?.value.trim()||'',tg_chat_id:document.getElementById('tgChatId')?.value.trim()||'',
     cf_token:document.getElementById('cfToken')?.value.trim()||'',
     cf_account_id:document.getElementById('cfAccountId')?.value.trim()||'',
@@ -4341,7 +4392,7 @@ const timer=setInterval(()=>{i=(i+1)%Math.max(lines.length,1);roll.textContent=l
 setTimeout(()=>{clearInterval(timer);roll.style.display='none';document.getElementById('all').style.display='block';},Math.min(6000,1500+lines.length*700));
 </script>`);
 }
-function userPage(uname, records, followers = 0) {
+function userPage(uname, records, followers = 0, announcement = "") {
   const me = uname.toLowerCase();
   const hosted = records.filter((r) => r.drawn_by.toLowerCase() === me);
   const won = records.filter((r) => (r.winners || []).some((w) => w.username.toLowerCase() === me));
@@ -4359,6 +4410,7 @@ function userPage(uname, records, followers = 0) {
   return page("@" + uname + " 的抽奖主页", `
 <h1>@${esc(uname)} <span class="gold">抽奖主页</span></h1>
 <div class="sub">开奖记录与信誉数据（最近 ${records.length} 次全站开奖内统计）</div>
+${announcement ? `<div class="card" style="border-color:#c9a86a">📣 ${esc(announcement)}</div>` : ""}
 ${navHtml("")}
 <p><button class="btn ghost" onclick="followHost(this)">订阅 @${esc(uname)} 的新抽奖（TG 推送）</button>
 <button class="btn ghost" onclick="importBlacklist(this)">导入 TA 公开的黑名单</button> <span id="followMsg" class="muted"></span></p>
@@ -4690,7 +4742,8 @@ export default {
         const uname = decodeURIComponent(path.slice(3)).slice(0, 60);
         if (!uname) return html(page("不存在", `<div class="card"><p>用户不存在。</p></div>`), 404);
         const followRaw = await env.LOTTERY_KV.get("follow:" + uname.toLowerCase());
-        return html(userPage(uname, await listDrawRecords(env, 100), followRaw ? JSON.parse(followRaw).length : 0));
+        const hostSettings = await getSettings(env, uname);
+        return html(userPage(uname, await listDrawRecords(env, 100), followRaw ? JSON.parse(followRaw).length : 0, hostSettings.announcement || ""));
       }
       if (path === "/stats") return html(statsPage(await listDrawRecords(env, 100)));
       if (path === "/notifications") return handleNotifications(env, req);
@@ -4823,6 +4876,39 @@ export default {
       if (path === "/api/void-winner" && req.method === "POST") return handleVoidWinner(env, req);
       if (path === "/api/give-up" && req.method === "POST") return handleGiveUp(env, req);
       if (path === "/api/follow" && req.method === "POST") return handleFollow(env, req);
+      if (path === "/api/wall" && req.method === "GET") {
+        const tid = url.searchParams.get("topic") || "";
+        const raw = await env.LOTTERY_KV.get("wall:" + tid);
+        return json({ ok: true, messages: raw ? JSON.parse(raw) : [] });
+      }
+      if (path === "/api/wall" && req.method === "POST") {
+        const session = await getSession(env, req);
+        if (!session) return json({ ok: false, error: "请先登录" }, 401);
+        const body = await req.json().catch(() => ({}));
+        const tid = String(body.topic || "").slice(0, 20);
+        const text = String(body.text || "").trim().slice(0, 100);
+        if (!tid || !text) return json({ ok: false, error: "留言不能为空" }, 400);
+        const raw = await env.LOTTERY_KV.get("wall:" + tid);
+        let list = raw ? JSON.parse(raw) : [];
+        list = list.filter((m) => m.username !== session.username);
+        list.unshift({ username: session.username, text, at: new Date().toISOString() });
+        await env.LOTTERY_KV.put("wall:" + tid, JSON.stringify(list.slice(0, 50)));
+        return json({ ok: true });
+      }
+      if (path === "/api/favorite" && req.method === "POST") {
+        const session = await getSession(env, req);
+        if (!session) return json({ ok: false, error: "请先登录" }, 401);
+        const body = await req.json().catch(() => ({}));
+        const tid = String(body.topic || "").slice(0, 20);
+        if (!tid) return json({ ok: false, error: "缺少帖子" }, 400);
+        const settings = await getSettings(env, session.username);
+        const favs = new Set(settings.favorites || []);
+        const favorited = !favs.has(tid);
+        if (favorited) favs.add(tid); else favs.delete(tid);
+        settings.favorites = [...favs].slice(0, 100);
+        await env.LOTTERY_KV.put("settings:" + session.username.toLowerCase(), JSON.stringify(settings));
+        return json({ ok: true, favorited });
+      }
       if (path === "/api/market" && req.method === "GET") {
         const raw = await env.LOTTERY_KV.get("market:templates");
         return json({ ok: true, templates: raw ? JSON.parse(raw) : [] });
