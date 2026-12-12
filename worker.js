@@ -527,6 +527,7 @@ async function seededWeightedOrder(arr, seed) {
 function normalizeTiers(raw) {
   if (!Array.isArray(raw)) return null;
   const tiers = raw.slice(0, 10).map((t) => ({
+    pool_category: String(t.pool_category || "").trim().slice(0, 30),
     name: String(t?.name || "").trim().slice(0, 20),
     count: Math.max(0, Math.min(100, parseInt(t?.count, 10) || 0)),
   })).filter((t) => t.name && t.count > 0);
@@ -627,8 +628,11 @@ async function handlePreview(env, req) {
     const existing = await findDrawByTopic(env, topicId);
     const autoRaw = await env.LOTTERY_KV.get("auto:" + topicId);
     const auto = autoRaw ? JSON.parse(autoRaw) : null;
+    const seed = newSeed();
     return json({
       ok: true,
+      seed_commitment: await sha256Hex(seed),
+      seed_token: await encryptText(env.SESSION_SECRET, seed),
       topic: { id: topicId, title: topic.title, url: `${FORUM}/t/topic/${topicId}`, op, posts_count: topic.posts_count },
       auto_draw: auto ? { mode: auto.mode || "count", threshold: auto.threshold, draw_at: auto.draw_at || null, count: auto.count, current: participants.length, created_by: auto.created_by } : null,
       is_author: session.username.toLowerCase() === op.toLowerCase(),
@@ -692,6 +696,15 @@ function poolTotal(cats) {
 function poolCatList(cats) {
   return Object.entries(cats).map(([name, arr]) => ({ name, count: Array.isArray(arr) ? arr.length : 0 }));
 }
+async function logPool(env, username, action, category, count, note = "") {
+  try {
+    const key = "pool_log:" + username.toLowerCase();
+    const raw = await env.LOTTERY_KV.get(key);
+    const log = raw ? JSON.parse(raw) : [];
+    log.unshift({ t: new Date().toISOString(), action, category, count, note });
+    await env.LOTTERY_KV.put(key, JSON.stringify(log.slice(0, 200)));
+  } catch {}
+}
 async function takeFromPool(env, username, category, count) {
   const cats = await getPoolCats(env, username);
   const cat = category && cats[category] ? category : (cats["默认库存"] ? "默认库存" : Object.keys(cats)[0]);
@@ -702,7 +715,31 @@ async function takeFromPool(env, username, category, count) {
   const taken = arr.slice(0, count);
   cats[cat] = arr.slice(count);
   await putPoolCats(env, username, cats);
+  await logPool(env, username, "发放", cat, count);
   return { prizes: taken, category: cat };
+}
+async function takeTiersFromPool(env, username, tiers, fallbackCategory) {
+  const cats = await getPoolCats(env, username);
+  const plan = tiers.map((t) => {
+    const wanted = t.pool_category || fallbackCategory;
+    const cat = wanted && cats[wanted] ? wanted : (cats["默认库存"] ? "默认库存" : Object.keys(cats)[0]);
+    return { tier: t, cat };
+  });
+  const need = {};
+  for (const { tier, cat } of plan) need[cat] = (need[cat] || 0) + tier.count;
+  for (const [cat, n] of Object.entries(need)) {
+    if (!cat || (cats[cat] || []).length < n) {
+      return { error: `奖品池「${cat || "默认库存"}」只有 ${(cats[cat] || []).length} 份，不够分档发放的 ${n} 份，先去面板补充` };
+    }
+  }
+  const prizes = [];
+  for (const { tier, cat } of plan) {
+    prizes.push(...cats[cat].slice(0, tier.count));
+    cats[cat] = cats[cat].slice(tier.count);
+  }
+  await putPoolCats(env, username, cats);
+  for (const [cat, n] of Object.entries(need)) await logPool(env, username, "发放", cat, n, "分档");
+  return { prizes, category: plan[0]?.cat || "" };
 }
 async function warnPoolLow(env, username) {
   try {
@@ -735,6 +772,7 @@ async function handlePool(env, req) {
     }
     cats[category] = [...(cats[category] || []), ...lines].slice(0, 1000);
     await putPoolCats(env, session.username, cats);
+    await logPool(env, session.username, "入库", category, lines.length);
     return json({ ok: true, count: poolTotal(cats), categories: poolCatList(cats), added: lines.length, category });
   }
   if (body.action === "create_category") {
@@ -742,12 +780,15 @@ async function handlePool(env, req) {
     if (Object.keys(cats).length >= 20) return json({ ok: false, error: "奖品分类最多 20 个" }, 400);
     cats[category] = [];
     await putPoolCats(env, session.username, cats);
+    await logPool(env, session.username, "创建分类", category, 0);
     return json({ ok: true, count: poolTotal(cats), categories: poolCatList(cats), category });
   }
   if (body.action === "clear") {
+    const cleared = body.category ? (cats[category] || []).length : poolTotal(cats);
     if (body.category) delete cats[category];
     else for (const k of Object.keys(cats)) delete cats[k];
     await putPoolCats(env, session.username, cats);
+    await logPool(env, session.username, "清空", body.category ? category : "全部", cleared);
     return json({ ok: true, count: poolTotal(cats), categories: poolCatList(cats) });
   }
   return json({ ok: false, error: "未知操作" }, 400);
@@ -778,14 +819,25 @@ async function handleDraw(env, req) {
     let poolPrizes = null;
     let poolCategory = "";
     if (body.use_pool) {
-      const taken = await takeFromPool(env, session.username, String(body.pool_category || "").trim(), count);
+      const taken = tiers
+        ? await takeTiersFromPool(env, session.username, tiers, String(body.pool_category || "").trim())
+        : await takeFromPool(env, session.username, String(body.pool_category || "").trim(), count);
       if (taken.error) return json({ ok: false, error: taken.error }, 400);
       poolPrizes = taken.prizes;
       poolCategory = taken.category;
       await warnPoolLow(env, session.username);
     }
+    let committedSeed = null;
+    let committedHash = null;
+    if (body.seed_token) {
+      try {
+        committedSeed = await decryptText(env.SESSION_SECRET, String(body.seed_token));
+        committedHash = await sha256Hex(committedSeed);
+      } catch { committedSeed = null; }
+    }
     const record = await createDraw(env, {
       topicId, topic, op, drawnBy: session.username, count, participants, opts, tiers,
+      seed: committedSeed, seedCommitment: committedHash,
       claimDays: normalizeClaimDays(body.claim_days),
       unclaimedLimit: normalizeUnclaimedLimit(body.unclaimed_limit),
       prizeDesc: String(body.prize_desc || "").trim().slice(0, 100),
@@ -960,6 +1012,23 @@ async function handleVoidWinner(env, req) {
   if (r.error) return json({ ok: false, error: r.error }, 400);
   return json({ ok: true, promoted: r.promoted });
 }
+async function handleGiveUp(env, req) {
+  const session = await getSession(env, req);
+  if (!session) return json({ ok: false, error: "请先登录" }, 401);
+  const body = await req.json().catch(() => ({}));
+  const id = String(body.draw_id || "").replace(/[^a-zA-Z0-9]/g, "");
+  const raw = await env.LOTTERY_KV.get("draw:" + id);
+  if (!raw) return json({ ok: false, error: "开奖记录不存在" }, 404);
+  const record = JSON.parse(raw);
+  const winner = record.winners.find((w) => w.username.toLowerCase() === session.username.toLowerCase());
+  if (!winner) return json({ ok: false, error: "你不在中奖名单里" }, 400);
+  if (record.claimed?.[winner.username]) return json({ ok: false, error: "奖品已领取，不能放弃" }, 400);
+  const r = await replaceWinner(env, record, winner.username, "voided", "中奖人主动放弃");
+  if (r.error) return json({ ok: false, error: r.error }, 400);
+  await notifyWebhook(env, record.drawn_by, "replaced",
+    `中奖人 @${winner.username} 主动放弃奖品${r.promoted ? `，替补 @${r.promoted.username} 已顶上` : "，无替补顶上"}：${SITE}/r/${record.id}`, { draw_id: record.id });
+  return json({ ok: true, promoted: r.promoted });
+}
 async function handlePromoteBackup(env, req) {
   const session = await getSession(env, req);
   if (!session) return json({ ok: false, error: "请先登录" }, 401);
@@ -1026,6 +1095,61 @@ async function assignPrizes(env, record, prizeList) {
   }
   await env.LOTTERY_KV.put("draw:" + record.id, JSON.stringify(record));
   await syncUnclaimed(env, record, prizes);
+  if (record.claim_days > 0 && record.from_pool) {
+    const rawIdx = await env.LOTTERY_KV.get("recycle:index");
+    const idx = rawIdx ? JSON.parse(rawIdx) : [];
+    if (!idx.includes(record.id)) {
+      idx.push(record.id);
+      await env.LOTTERY_KV.put("recycle:index", JSON.stringify(idx.slice(-200)));
+    }
+  }
+}
+async function processRecycle(env) {
+  const raw = await env.LOTTERY_KV.get("recycle:index");
+  if (!raw) return;
+  let idx;
+  try { idx = JSON.parse(raw); } catch { return; }
+  if (!Array.isArray(idx) || !idx.length) return;
+  const keep = [];
+  for (const drawId of idx.slice(0, 20)) {
+    const v = await env.LOTTERY_KV.get("draw:" + drawId);
+    if (!v) continue;
+    const record = JSON.parse(v);
+    if (!record.from_pool || !record.prizes_enc) continue;
+    let prizes = {};
+    try { prizes = JSON.parse(await decryptText(env.SESSION_SECRET, record.prizes_enc)); } catch { continue; }
+    let changed = false;
+    let pending = false;
+    for (const w of record.winners) {
+      if (record.claimed?.[w.username] || w.recycled || !prizes[w.username]) continue;
+      const dl = w.claim_deadline || record.claim_deadline;
+      if (!dl) continue;
+      if (Date.now() <= Date.parse(dl)) { pending = true; continue; }
+      const hasBackup = (record.backups || []).some((b) => b.status === "waiting" && (b.tier || null) === (w.tier || null));
+      if (hasBackup) { pending = true; continue; }
+      // 过期未领且无替补：回收回奖品池原分类
+      const cats = await getPoolCats(env, record.drawn_by);
+      const cat = record.pool_category || "默认库存";
+      cats[cat] = [...(cats[cat] || []), prizes[w.username]];
+      await putPoolCats(env, record.drawn_by, cats);
+      await logPool(env, record.drawn_by, "回收", cat, 1, `过期未领 @${w.username}`);
+      delete prizes[w.username];
+      w.recycled = true;
+      changed = true;
+      await notifyWebhook(env, record.drawn_by, "pool_low",
+        `奖品已回收：@${w.username} 过期未领取，奖品已退回「${cat}」库存。`, { draw_id: record.id });
+    }
+    if (changed) {
+      if (Object.keys(prizes).length) record.prizes_enc = await encryptText(env.SESSION_SECRET, JSON.stringify(prizes));
+      else delete record.prizes_enc;
+      await env.LOTTERY_KV.put("draw:" + record.id, JSON.stringify(record));
+      await syncUnclaimed(env, record, prizes);
+    }
+    if (pending) keep.push(drawId);
+  }
+  const rest = idx.slice(20);
+  const next = [...keep, ...rest];
+  if (next.length !== idx.length) await env.LOTTERY_KV.put("recycle:index", JSON.stringify(next));
 }
 // 自动开奖触发方式：count=满人数，time=到时间，either=先到为准。
 function parseAutoTrigger(body, fallback = {}) {
@@ -1078,7 +1202,9 @@ async function handleAutoDrawCreate(env, req) {
     let fromPool = false;
     let poolCategory = "";
     if (body.use_pool) {
-      const taken = await takeFromPool(env, session.username, String(body.pool_category || "").trim(), count);
+      const taken = tiers
+        ? await takeTiersFromPool(env, session.username, tiers, String(body.pool_category || "").trim())
+        : await takeFromPool(env, session.username, String(body.pool_category || "").trim(), count);
       if (taken.error) return json({ ok: false, error: taken.error }, 400);
       prizeList = taken.prizes;
       poolCategory = taken.category;
@@ -1177,6 +1303,7 @@ async function handleAutoDrawCancel(env, req) {
         const cat = auto.pool_category || "默认库存";
         cats[cat] = [...back, ...(cats[cat] || [])];
         await putPoolCats(env, session.username, cats);
+        await logPool(env, session.username, "退回", cat, back.length, "取消自动开奖");
       }
     } catch {}
   }
@@ -1225,6 +1352,9 @@ async function maybeAutoDraw(env, auto) {
   const participants = await buildParticipantsAsync(env, posts, op, auto.opts);
   const prevCurrent = auto.current;
   auto.current = participants.length;
+  if (participants.length !== prevCurrent) {
+    auto.history = [...(auto.history || []), { t: new Date().toISOString(), c: participants.length }].slice(-100);
+  }
   auto.last_checked_at = new Date().toISOString();
   const full = auto.threshold && participants.length >= auto.threshold;
   const due = auto.draw_at && Date.now() >= Date.parse(auto.draw_at);
@@ -1233,7 +1363,7 @@ async function maybeAutoDraw(env, auto) {
     const hostSettings = await getSettings(env, auto.created_by).catch(() => ({}));
     if (cfCfgOf(hostSettings)) {
       await cfKv(env, hostSettings, "PUT", "xunuo-lottery-progress:" + auto.topic_id,
-        JSON.stringify({ current: participants.length, last_checked_at: auto.last_checked_at })).catch(() => {});
+        JSON.stringify({ current: participants.length, last_checked_at: auto.last_checked_at, history: auto.history || [] })).catch(() => {});
       return null;
     }
     // 人数没变就不写回 KV：每分钟写一次会把写入额度（1000/天）烧完
@@ -1281,6 +1411,7 @@ async function maybeAutoDraw(env, auto) {
 }
 async function runAutoDraws(env) {
   await processAutoReplacements(env).catch(() => {});
+  await processRecycle(env).catch(() => {});
   const idx = await autoIndexEnsure(env);
   if (!idx.length) return; // 没待开奖：只读了索引键，不 list
   // 分批轮查：同时待开奖越多，每帖检查间隔越长（最多 2 小时查一次），
@@ -1823,6 +1954,7 @@ ${banner}
       <div style="flex:none;display:flex;gap:8px">
         <button class="btn ghost" id="saveTemplateBtn" style="margin:0;padding:10px 16px">存为模板</button>
         <button class="btn ghost" id="deleteTemplateBtn" style="margin:0;padding:10px 16px">删模板</button>
+        <button class="btn ghost" id="shareCfgBtn" style="margin:0;padding:10px 16px">复制配置链接</button>
       </div>
     </div>
     <label>帖子链接</label>
@@ -2012,6 +2144,7 @@ function collectTiers(){
   const tiers=[...document.querySelectorAll('.tierRow')].map(r=>({
     name:r.querySelector('.tierName').value.trim(),
     count:parseInt(r.querySelector('.tierCount').value)||0,
+    pool_category:r.querySelector('.tierPoolCat')?.value||'',
   })).filter(t=>t.name&&t.count>0);
   return tiers.length?tiers:null;
 }
@@ -2062,8 +2195,11 @@ async function loadSettings(){
   window._settings=s;
   try{
     const pd=await (await fetch('/api/pool')).json();
-    if(pd.ok&&pd.categories&&pd.categories.length){
-      $('poolCategorySel').innerHTML=pd.categories.map(c=>'<option value="'+escapeHtml(c.name)+'">'+escapeHtml(c.name)+'（'+c.count+' 份）</option>').join('');
+    if(pd.ok&&pd.categories){
+      window._poolCats=pd.categories;
+      if(pd.categories.length){
+        $('poolCategorySel').innerHTML=pd.categories.map(c=>'<option value="'+escapeHtml(c.name)+'">'+escapeHtml(c.name)+'（'+c.count+' 份）</option>').join('');
+      }
     }
   }catch(e){}
   if(s.count)$('count').value=s.count;
@@ -2227,20 +2363,45 @@ window.cancelAutoById=async(topicId)=>{
   if(d.ok)loadAutos();else alert(d.error||'取消失败');
 };
 function escapeHtml(s){return String(s).replace(/[&<>"']/g,c=>({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]));}
+$('shareCfgBtn').onclick=()=>{
+  const cfg={...opts(),...prizeSettings()};
+  delete cfg.topic;delete cfg.prizes;
+  const link=location.origin+'/#cfg='+btoa(unescape(encodeURIComponent(JSON.stringify(cfg))));
+  navigator.clipboard.writeText(link);
+  $('shareCfgBtn').textContent='已复制';
+  setTimeout(()=>$('shareCfgBtn').textContent='复制配置链接',2000);
+};
+(function applySharedCfg(){
+  const m=location.hash.match(/#cfg=([A-Za-z0-9+/=]+)/);
+  if(!m)return;
+  try{
+    const cfg=JSON.parse(decodeURIComponent(escape(atob(m[1]))));
+    const set=(id,v)=>{const el=document.getElementById(id);if(el&&v!==undefined&&v!==null)el.value=v;};
+    const chk=(id,v)=>{const el=document.getElementById(id);if(el&&v!==undefined)el.checked=!!v;};
+    set('count',cfg.count);set('keyword',cfg.keyword);set('exclude',cfg.exclude);
+    set('threshold',cfg.threshold);set('prizeDesc',cfg.prize_desc);
+    set('claimDays',cfg.claim_days);set('unclaimedLimit',cfg.unclaimed_limit);
+    set('backupCount',cfg.backup_count);set('backupMode',cfg.backup_mode);
+    chk('excludeOp',cfg.excludeOp);chk('usePool',cfg.use_pool);chk('weighted',cfg.weighted);
+    if(cfg.tiers&&cfg.tiers.length){$('useTiers').checked=true;$('useTiers').onchange();renderTierRows(cfg.tiers);}
+    $('msg').innerHTML='<span class="ok">已套用分享的抽奖配置，贴上帖子链接就能开奖。</span>';
+  }catch(e){}
+})();
 $('previewBtn').onclick=async()=>{
   $('msg').textContent='正在拉取帖子回复…';
   const d=await (await fetch('/api/preview',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify(opts())})).json();
   if(!d.ok){$('msg').innerHTML='<span class="err">'+escapeHtml(d.error)+'</span>';return;}
+  window._seedToken=d.seed_token||'';
   $('msg').innerHTML='帖子：'+escapeHtml(d.topic.title)+'（楼主 @'+escapeHtml(d.topic.op)+'）'+(d.is_author?'':'<span class="err"> 你不是楼主，不能给这篇帖开奖</span>')+(d.already_drawn?'<span class="err"> 这个帖子已经开过奖了，每个帖子只能抽一次，<a href="'+d.already_drawn.url+'">查看开奖结果</a></span>':'')+(d.auto_draw?'<span class="ok"> 已设置自动开奖：'+autoDesc({...d.auto_draw,keyword:''})+'</span> <button class="btn ghost" onclick="cancelAuto()">取消自动开奖</button>':'');
   $('listCard').style.display='block';
   const winnersHtml=d.already_drawn?'<b>中奖名单（真实开奖结果，参与 '+d.already_drawn.participants_count+' 人，中奖 '+d.already_drawn.count+' 人）</b>'+d.already_drawn.winners.map(w=>'<div class="winner"><span class="floor">#'+w.floor+'</span>'+(w.avatar?'<img class="avatar" src="'+w.avatar+'">':'')+'@'+escapeHtml(w.username)+'</div>').join('')+'<p><a href="'+d.already_drawn.url+'">查看完整开奖结果</a></p><hr style="border-color:#262626">':'';
-  $('listCard').innerHTML=winnersHtml+'<b>参与名单（'+d.participants.length+' 人）</b><table><tr><th>楼层</th><th>用户</th><th>回复</th><th>时间</th></tr>'+
+  $('listCard').innerHTML=winnersHtml+(d.seed_commitment?'<p class="muted">本次开奖种子哈希（开奖前承诺，开奖后可验证）：'+escapeHtml(d.seed_commitment.slice(0,16))+'…</p>':'')+'<b>参与名单（'+d.participants.length+' 人）</b><table><tr><th>楼层</th><th>用户</th><th>回复</th><th>时间</th></tr>'+
     d.participants.map(p=>'<tr><td>#'+p.floor+'</td><td>'+(p.avatar?'<img class="avatar" src="'+p.avatar+'">':'')+'@'+escapeHtml(p.username)+'</td><td class="muted">'+escapeHtml(p.excerpt)+'</td><td class="muted">'+fmtTime(p.created_at)+'</td></tr>').join('')+'</table>';
 };
 $('drawBtn').onclick=async()=>{
   if(!confirm('确认开奖？结果会生成公开链接。'))return;
   $('drawBtn').disabled=true;$('msg').textContent='开奖中…';
-  const d=await (await fetch('/api/draw',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({...opts(),...prizeSettings()})})).json();
+  const d=await (await fetch('/api/draw',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({...opts(),...prizeSettings(),seed_token:window._seedToken||''})})).json();
   $('drawBtn').disabled=false;
   if(!d.ok){$('msg').innerHTML='<span class="err">'+escapeHtml(d.error)+'</span>';return;}
   $('msg').innerHTML='<span class="ok">开奖完成</span>';
@@ -2279,6 +2440,8 @@ function renderTierRows(tiers){
     '<div class="tierRow row" style="margin-bottom:8px;align-items:end">'+
     '<div><label>档位名</label><input type="text" class="tierName" value="'+escapeHtml(t.name)+'"></div>'+
     '<div><label>人数</label><input type="number" class="tierCount" value="'+t.count+'" min="1" max="100"></div>'+
+    '<div><label>奖品池分类</label><select class="tierPoolCat" style="width:100%;padding:11px 12px;font-size:15px"><option value="">跟随上方分类</option>'+
+    (window._poolCats||[]).map(c=>'<option value="'+escapeHtml(c.name)+'"'+(t.pool_category===c.name?' selected':'')+'>'+escapeHtml(c.name)+'（'+c.count+' 份）</option>').join('')+'</select></div>'+
     '<div style="flex:none"><button class="btn ghost tierDel" style="margin:0;padding:10px 14px">删</button></div></div>').join('');
   document.querySelectorAll('.tierRow .tierName,.tierRow .tierCount').forEach(i=>i.oninput=renderPrizes);
   document.querySelectorAll('.tierDel').forEach(b=>b.onclick=()=>{b.closest('.tierRow').remove();renderPrizes();});
@@ -2579,14 +2742,20 @@ async function savePrizes(btn){
 </script></div>` : ""}
 ${viewer?.isWinner ? `<div class="card"><b>🎉 你中奖了</b>
 <p class="muted">中奖楼层 #${viewer.floor}${viewer.tier ? `（${esc(viewer.tier)}）` : ""}，用你的论坛账号登录后可自助领取奖品。${deadlineText ? deadlineText + "。" : ""}</p>
-${viewer.prize ? `<label>你的奖品</label><input type="text" readonly value="${esc(viewer.prize)}" onclick="this.select()">` : `<button class="btn" onclick="claimPrize(this)">自助领取奖品</button><p id="claimMsg" class="muted"></p>
+${viewer.prize ? `<label>你的奖品</label><input type="text" readonly value="${esc(viewer.prize)}" onclick="this.select()">` : `<button class="btn" onclick="claimPrize(this)">自助领取奖品</button> <button class="btn ghost" onclick="giveUpPrize(this)">放弃奖品</button><p id="claimMsg" class="muted"></p>
 <script>
 async function claimPrize(btn){
   btn.disabled=true;btn.textContent='领取中…';
   const d=await (await fetch('/api/claim',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({draw_id:'${r.id}'})})).json();
   if(d.ok){location.reload();return;}
   btn.disabled=false;btn.textContent='自助领取奖品';
-  document.getElementById('claimMsg').textContent=d.error||'领取失败';
+}
+async function giveUpPrize(btn){
+  if(!confirm('确认放弃奖品？放弃后替补会顶上，不能恢复。'))return;
+  btn.disabled=true;
+  const d=await (await fetch('/api/give-up',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({draw_id:'${r.id}'})})).json();
+  if(d.ok){document.getElementById('claimMsg').innerHTML='<span class="ok">已放弃奖品'+(d.promoted?'，替补 @'+d.promoted.username+' 已顶上':'')+'。</span>';setTimeout(()=>location.reload(),1200);}
+  else{document.getElementById('claimMsg').innerHTML='<span class="err">'+(d.error||'放弃失败')+'</span>';btn.disabled=false;}
 }
 </script>`}
 </div>` : ""}
@@ -2847,6 +3016,7 @@ async function mergeCfProgress(env, autos) {
         const prog = JSON.parse(await r.text());
         if (typeof prog.current === "number") a.current = prog.current;
         if (prog.last_checked_at) a.last_checked_at = prog.last_checked_at;
+        if (Array.isArray(prog.history)) a.history = prog.history;
       }
     } catch {}
   }
@@ -2992,6 +3162,17 @@ ${navHtml("join")}
   ${a.prize_desc ? `<p>奖品：<span class="prizeDesc">${esc(a.prize_desc)}</span></p>` : ""}
   <p class="muted">楼主 @${esc(a.op)} · ${tierText} · <span id="liveCount">${a.threshold ? `有效参与 ${participants.length}/${a.threshold} 人` : `有效参与 ${participants.length} 人`}</span>${a.draw_at ? ` · ${esc(fmtBJ(a.draw_at))} 开奖 · <span class="countdown" data-at="${esc(a.draw_at)}"></span>` : ""}<span id="liveProb">${prob !== null ? ` · 当前中奖概率约 ${prob}%` : ""}</span>${a.opts?.keyword ? ` · 回复需含关键词「${esc(a.opts.keyword)}」` : ""}</p>
   <p><a href="${FORUM}/t/topic/${topicId}" target="_blank">去论坛原帖参与</a> <span class="muted">（名单每 30 秒自动刷新）</span></p>
+  ${(() => {
+    const hist = a.history || [];
+    if (hist.length < 2) return "";
+    const max = Math.max(...hist.map((h) => h.c), a.threshold || 0, 1);
+    const pts = hist.map((h, i) => `${(i / (hist.length - 1) * 560 + 20).toFixed(1)},${(90 - h.c / max * 70).toFixed(1)}`).join(" ");
+    return `<p class="muted" style="margin-bottom:2px">参与人数增长（最新 ${hist[hist.length - 1].c} 人）</p>
+    <svg viewBox="0 0 600 100" style="width:100%;max-width:600px;height:80px;display:block">
+      <polyline points="${pts}" fill="none" stroke="#c9a86a" stroke-width="2.5"/>
+      ${hist.map((h, i) => `<circle cx="${(i / (hist.length - 1) * 560 + 20).toFixed(1)}" cy="${(90 - h.c / max * 70).toFixed(1)}" r="3" fill="#c9a86a"><title>${esc(fmtBJ(h.t))} · ${h.c} 人</title></circle>`).join("")}
+    </svg>`;
+  })()}
   <div class="avatarWall" id="avatarWall">${wall}</div>
   <table><tr><th>楼层</th><th>用户</th><th>回复</th></tr><tbody id="participantRows">${rows}</tbody></table>
 </div>
@@ -3116,7 +3297,7 @@ async function queryTopic(){
 </script>`);
 }
 
-function panelPage(session, { draws, won, autos, stats, settings, poolCount, poolCats = [], records }) {
+function panelPage(session, { draws, won, autos, stats, settings, poolCount, poolCats = [], poolLog = [], records }) {
   const me = session.username.toLowerCase();
   const myParticipated = (records || []).filter((r) =>
     (r.participants || []).some((x) => x.username.toLowerCase() === me)).length;
@@ -3215,6 +3396,9 @@ ${navHtml("panel", userNav(session))}
         + (!unclaimed.length && !claimed.length ? `<p class="muted">暂无发奖记录。</p>` : "");
     })()}
   </div>
+  <div class="card"><b>库存流水</b>
+    ${poolLog.length ? poolLog.slice(0, 15).map((e) => `<div class="winner"><span class="floor">${esc(e.action)}</span>「${esc(e.category)}」${e.count ? ` ${e.count} 份` : ""} <span class="muted">${esc(fmtBJ(e.t))}${e.note ? ` · ${esc(e.note)}` : ""}</span></div>`).join("") : `<p class="muted">暂无流水，入库/发放/退回/回收都会记在这里。</p>`}
+  </div>
   <div class="card"><b>我的默认设置</b>
     <p class="muted">默认中奖人数 ${settings.count || 1} · 满人数开奖 ${settings.threshold || 10} 人${settings.keyword ? ` · 关键词「${esc(settings.keyword)}」` : ""}。在首页改好数值后点「保存默认设置」更新。</p>
     <label>黑名单用户名（空格或逗号分隔，在你所有抽奖里自动排除）</label>
@@ -3228,6 +3412,21 @@ ${navHtml("panel", userNav(session))}
     <p class="muted">参与抽奖 ${myParticipated} 次 · 中奖 ${won.length} 次 · 中奖率 ${myWinRate}% · 开启抽奖 ${draws.length} 次 · 未领奖品 ${stats.unclaimed.length} 份${myBackups.length ? ` · 替补等待中 ${myBackups.length} 个` : ""}</p>
     ${myBackups.map(({ draw, backup }) => `<p class="muted">替补等待：<a href="/r/${draw.id}">${esc(draw.topic_title)}</a>（#${backup.floor} 楼${backup.tier ? ` · ${esc(backup.tier)}` : ""}，中奖人作废/过期未领时顶上）</p>`).join("")}
     <button class="btn ghost" onclick="makeRecordCard(this)">生成战绩分享图</button>
+  </div>
+  <div class="card"><b>本月战报</b>
+    ${(() => {
+      const now = new Date();
+      const mine = records.filter((r) => {
+        const d = new Date(r.created_at);
+        return r.drawn_by.toLowerCase() === session.username.toLowerCase()
+          && d.getFullYear() === now.getFullYear() && d.getMonth() === now.getMonth();
+      });
+      const parts = mine.reduce((n, r) => n + (r.participants_count || 0), 0);
+      const prizes = mine.reduce((n, r) => n + (r.prizes_enc ? r.winners.length : 0), 0);
+      const claimed = mine.reduce((n, r) => n + Object.keys(r.claimed || {}).length, 0);
+      return `<p class="muted">本月开奖 <b style="color:#c9a86a">${mine.length}</b> 次 · 累计参与 ${parts} 人 · 发出奖品 ${prizes} 份 · 已领取 ${claimed} 份</p>
+      <button class="btn ghost" onclick="makeMonthCard(this,${mine.length},${parts},${prizes},${claimed})">生成月度战报图</button>`;
+    })()}
   </div>
   <div class="card"><b>我中奖的（${won.length}）</b>${wonRows}</div>
   <div class="card"><b>查我的参与状态</b>
@@ -3341,6 +3540,22 @@ $('saveBlacklistBtn').onclick=async()=>{
     check_interval_min:parseInt(document.getElementById('checkInterval')?.value)||1};
   const d=await (await fetch('/api/settings',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify(body)})).json();
   $('settingsMsg').innerHTML=d.ok?'<span class="ok">已保存，黑名单和 Webhook 立即生效。</span>':'<span class="err">'+escapeHtml(d.error||'保存失败')+'</span>';
+};
+window.makeMonthCard=(btn,draws,parts,prizes,claimed)=>{
+  const c=document.createElement('canvas');c.width=1000;c.height=560;
+  const x=c.getContext('2d');
+  x.fillStyle='#0a0a0a';x.fillRect(0,0,1000,560);
+  x.strokeStyle='#c9a86a';x.lineWidth=3;x.strokeRect(24,24,952,512);
+  x.fillStyle='#c9a86a';x.font='700 54px sans-serif';x.textAlign='center';
+  x.fillText('許諾抽奖 · 本月战报',500,120);
+  x.fillStyle='#fff';x.font='40px sans-serif';
+  x.fillText('开奖 '+draws+' 次 · 累计参与 '+parts+' 人',500,230);
+  x.fillText('发出奖品 '+prizes+' 份 · 已领取 '+claimed+' 份',500,320);
+  x.fillStyle='#999';x.font='28px sans-serif';
+  x.fillText(new Date().toLocaleDateString('zh-CN')+' · '+location.host,500,450);
+  const a=document.createElement('a');
+  a.href=c.toDataURL('image/png');a.download='lottery-month.png';a.click();
+  btn.textContent='已生成，去下载里看';
 };
 window.makeRecordCard=(btn)=>{
   const W=900,H=1100;
@@ -3778,7 +3993,9 @@ export default {
         const poolCats = await getPoolCats(env, session.username);
         const poolCount = poolTotal(poolCats);
         const records = await listDrawRecords(env, 100);
-        return html(panelPage(session, { draws, won, autos, stats, settings, poolCount, poolCats: poolCatList(poolCats), records }));
+        const poolLogRaw = await env.LOTTERY_KV.get("pool_log:" + session.username.toLowerCase());
+        const poolLog = poolLogRaw ? JSON.parse(poolLogRaw) : [];
+        return html(panelPage(session, { draws, won, autos, stats, settings, poolCount, poolCats: poolCatList(poolCats), poolLog, records }));
       }
       if (path === "/me") {
         const session = await getSession(env, req);
@@ -3815,6 +4032,7 @@ export default {
       if (path === "/api/save-prizes" && req.method === "POST") return handleSavePrizes(env, req);
       if (path === "/api/claim" && req.method === "POST") return handleClaim(env, req);
       if (path === "/api/void-winner" && req.method === "POST") return handleVoidWinner(env, req);
+      if (path === "/api/give-up" && req.method === "POST") return handleGiveUp(env, req);
       if (path === "/api/promote-backup" && req.method === "POST") return handlePromoteBackup(env, req);
       if (path === "/api/message" && req.method === "POST") return handleMessage(env, req);
       if (path === "/api/tg-test" && req.method === "POST") return handleTgTest(env, req);
