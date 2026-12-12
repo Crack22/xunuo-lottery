@@ -924,7 +924,7 @@ async function createDrawInner(env, { topicId, topic, op, drawnBy, count, partic
     drand = await fetchDrand();
   }
   const effectiveSeed = drand ? await sha256Hex(useSeed + ":" + drand.randomness) : useSeed;
-  const participantsHash = await sha256Hex(participants.map((x) => x.floor + "@" + x.username).join(","));
+  const participantsHash = await sha256Hex(participants.map((x) => x.floor + "@" + x.username + ":" + (x.likes || 0)).join(","));
   const rulesHash = await sha256Hex(JSON.stringify(Object.keys(opts).sort().reduce((o, k) => { if (k !== "drand_target_round") o[k] = opts[k]; return o; }, { count })));
   let shuffled = opts.weighted
     ? await seededWeightedOrder(participants, effectiveSeed)
@@ -1008,6 +1008,7 @@ async function createDrawInner(env, { topicId, topic, op, drawnBy, count, partic
     drand_randomness: drand ? drand.randomness : null,
     drand_ok: !!drand,
     participants_hash: participantsHash,
+    manifest_hash: await sha256Hex(JSON.stringify({ v: 1, participants_hash: participantsHash, rules_hash: rulesHash, seed_commitment: opts.seed_commitment || null, drand_round: drand?.round || null })),
     rules_hash: rulesHash,
     prize_desc: prizeDesc || "",
     backups,
