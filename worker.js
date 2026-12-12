@@ -2001,12 +2001,13 @@ $('drawBtn').onclick=async()=>{
   if(!d.ok){$('msg').innerHTML='<span class="err">'+escapeHtml(d.error)+'</span>';return;}
   $('msg').innerHTML='<span class="ok">开奖完成</span>';
   playDrawAnimation(d.participants||d.winners,d.winners);
+  window._atWinners=d.winners.map(w=>'@'+w.username).join(' ');
   const md='🎉 开奖结果（参与 '+d.participants_count+' 人）\\n\\n'+d.winners.map((w,i)=>(i+1)+'. #'+w.floor+' @'+w.username).join('\\n')+'\\n\\n结果链接：'+d.url;
   $('resultCard').style.display='block';
   $('resultCard').innerHTML='<b>中奖名单</b>'+d.winners.map(w=>'<div class="winner"><span class="floor">#'+w.floor+'</span>'+(w.avatar?'<img class="avatar" src="'+w.avatar+'">':'')+'@'+escapeHtml(w.username)+'</div>').join('')+
     '<p>结果链接：<a href="'+d.url+'">'+d.url+'</a></p><label>复制这段贴回帖子公示</label><textarea id="mdText" readonly>'+escapeHtml(md)+'</textarea><button class="btn ghost" onclick="navigator.clipboard.writeText(document.getElementById(\\'mdText\\').value);this.textContent=\\'已复制\\'">复制名单</button>'+
     '<label>公布名单（复制贴回论坛抽奖帖）</label><textarea id="announceText" readonly style="min-height:180px">'+escapeHtml(d.announce_text||'')+'</textarea><button class="btn ghost" onclick="navigator.clipboard.writeText(document.getElementById(\\'announceText\\').value);this.textContent=\\'已复制\\'">复制公布名单</button>'+
-    '<button class="btn ghost" onclick="navigator.clipboard.writeText(\''+d.winners.map(w=>'@'+w.username).join(' ')+'\');this.textContent=\'已复制\'">复制 @中奖人</button>'+
+    '<button class="btn ghost" onclick="navigator.clipboard.writeText(window._atWinners);this.textContent=\\'已复制\\'">复制 @中奖人</button>'+
     ((d.backups&&d.backups.length)?'<p class="muted">替补名单：'+d.backups.map((b,i)=>'替补'+(i+1)+' #'+b.floor+' @'+escapeHtml(b.username)+(b.tier?'（'+escapeHtml(b.tier)+'）':'')).join(' · ')+'</p>':'')+
     '<a class="btn" href="'+d.url+'">去发奖品</a> <a class="btn ghost" href="'+d.topic_url+'" target="_blank">去论坛回帖公布</a><p class="muted">公布名单：复制上面的名单贴回抽奖帖；发奖品：到结果页填好奖品保存，中奖人自助领取。</p>';
   loadHistory();
@@ -2141,7 +2142,7 @@ document.querySelectorAll('.tabBtn').forEach(b=>b.onclick=()=>{
 });
 $('postTemplateBtn').onclick=()=>{
   const topicVal=$('topic').value.trim();
-  const m=topicVal.match(/\/t\/(?:[^/]+\/)?(\d+)/)||topicVal.match(/^(\d+)$/);
+  const m=topicVal.match(/\\/t\\/(?:[^/]+\\/)?(\\d+)/)||topicVal.match(/^(\\d+)$/);
   const topicId=m?m[1]:'';
   const tiers=collectTiers();
   const count=tiers?tiers.reduce((s,t)=>s+t.count,0):(parseInt($('count').value)||1);
@@ -2169,7 +2170,7 @@ $('postTemplateBtn').onclick=()=>{
     lines.push('');
   }
   lines.push(document.getElementById('fairText').value);
-  $('postTemplateText').value=lines.join('\n');
+  $('postTemplateText').value=lines.join('\\n');
   $('postTemplateBox').style.display='block';
   $('postTemplateBox').scrollIntoView({behavior:'smooth',block:'nearest'});
 };
@@ -3052,8 +3053,8 @@ async function runVerify(btn){
   const count=parseInt(document.getElementById('vCount').value)||1;
   const backupCount=parseInt(document.getElementById('vBackups').value)||0;
   const weighted=document.getElementById('vWeighted').checked;
-  const pool=document.getElementById('vPool').value.split(/\r?\n/).map(l=>l.trim()).filter(Boolean).map(l=>{
-    const parts=l.split(/[\s,，]+/);
+  const pool=document.getElementById('vPool').value.split(/\\r?\\n/).map(l=>l.trim()).filter(Boolean).map(l=>{
+    const parts=l.split(/[\\s,，]+/);
     return{floor:parseInt(parts[0])||0,username:parts[1]||'',likes:parseInt(parts[2])||0};
   }).filter(p=>p.floor>0).sort((a,b)=>a.floor-b.floor);
   const msg=document.getElementById('vMsg');
@@ -3086,7 +3087,7 @@ async function runVerify(btn){
   }
   const winners=order.slice(0,count).map(i=>pool[i]);
   const backups=order.slice(count,count+backupCount).map(i=>pool[i]);
-  const want=document.getElementById('vWant').value.trim().split(/[\s,，]+/).map(x=>parseInt(x)).filter(Boolean).sort((a,b)=>a-b);
+  const want=document.getElementById('vWant').value.trim().split(/[\\s,，]+/).map(x=>parseInt(x)).filter(Boolean).sort((a,b)=>a-b);
   const got=winners.map(w=>w.floor).slice().sort((a,b)=>a-b);
   let html='重算中奖：'+winners.map(w=>'#'+w.floor+' @'+w.username).join(' · ');
   if(backups.length)html+='<br>重算替补：'+backups.map((b,i)=>'替补'+(i+1)+' #'+b.floor+' @'+b.username).join(' · ');
