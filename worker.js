@@ -1568,6 +1568,7 @@ h1 .gold{color:#c9a86a}
 .card{background:#141414;border:1px solid #262626;border-radius:14px;padding:20px;margin-bottom:16px}
 label{display:block;font-size:13px;color:#bbb;margin:14px 0 6px}
 input[type=text],input[type=number],input[type=password]{width:100%;background:#0d0d0d;border:1px solid #333;border-radius:8px;color:#fff;padding:11px 12px;font-size:15px}
+select{background:#0d0d0d;border:1px solid #333;border-radius:8px;color:#fff}
 input:focus{outline:none;border-color:#c9a86a}
 .row{display:flex;gap:12px}.row>div{flex:1}
 .checks{display:flex;gap:20px;margin-top:14px;font-size:14px;color:#ccc}
@@ -1830,7 +1831,7 @@ ${banner}
     </div>
     <div class="checks">
       <label><input type="checkbox" id="usePool"> 从奖品池自动发奖</label>
-      <select id="poolCategorySel" style="width:auto;display:inline-block;padding:6px 10px;font-size:14px"><option value="">默认库存</option></select>
+      <select id="poolCategorySel" style="width:auto;display:inline-block;padding:6px 10px;font-size:14px;background:#0d0d0d;border:1px solid #333;border-radius:8px;color:#fff"><option value="">默认库存</option></select>
       <a href="/panel#pool" style="font-size:14px">去补充库存 →</a>
     </div>
     <div class="checks">
@@ -3179,7 +3180,7 @@ ${navHtml("panel", userNav(session))}
       ${poolCats.map((c) => `<option value="${esc(c.name)}">${esc(c.name)}（${c.count} 份）</option>`).join("")}
       <option value="__new__">＋ 新建分类…</option>
     </select>
-    <input type="text" id="poolCategoryNew" placeholder="新分类名，如：月卡 CDK、兑换码" style="display:none;margin-top:8px">
+    <input type="text" id="poolCategoryNew" placeholder="新分类名，如：月卡 CDK、兑换码" style="${poolCats.length ? "display:none;" : ""}margin-top:8px">
     <textarea id="poolText" style="min-height:80px" placeholder="一行一份奖品，粘贴进来点添加"></textarea>
     <button class="btn ghost" id="poolAddBtn">添加到该分类</button>
     <button class="btn ghost" id="poolClearBtn">清空该分类</button>
