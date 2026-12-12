@@ -97,7 +97,10 @@ function putSettings(username, data) {
 
 // ---------- 工具 ----------
 const sha256 = (s) => createHash("sha256").update(s).digest("hex");
-const esc = (s) => String(s ?? "").replace(/[&<>"]/g, (c) => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;" }[c]));
+const esc = (s) => String(s ?? "").replace(/[&<>"']/g, (c) => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;" }[c]));
+// JSON literals in inline scripts must not contain HTML parser delimiters.
+const jsc = (value) => (JSON.stringify(value) ?? "null").replace(/[<>&\u2028\u2029]/g,
+  (c) => ({ "<": "\\u003c", ">": "\\u003e", "&": "\\u0026", "\u2028": "\\u2028", "\u2029": "\\u2029" }[c]));
 const newSeed = () => randomBytes(32).toString("hex");
 const newId = () => randomBytes(6).toString("base64url").toLowerCase();
 const clampInt = (v, lo, hi, dflt = 0) => {
@@ -866,8 +869,8 @@ function drawFormHtml(session) {
   var myTemplates=[];
   async function loadTpls(){var d=await (await fetch('/api/templates')).json();
     myTemplates=d.templates||[];var sel=document.getElementById('tplSel');
-    sel.innerHTML='<option value="">选择模板…</option>'+myTemplates.map(function(t,i){
-      return '<option value="'+i+'">'+t.name+'</option>';}).join('');}
+    sel.replaceChildren(new Option('选择模板…',''));
+    myTemplates.forEach(function(t,i){sel.appendChild(new Option(t.name,String(i)));});}
   function applyTpl(){var i=document.getElementById('tplSel').value;
     if(i!==''&&myTemplates[i])applyCfg(myTemplates[i].config);}
   async function saveTpl(){var name=prompt('模板名称');if(!name)return;
@@ -985,7 +988,7 @@ const server = createServer(async (req, res) => {
         <label>你的用户名</label><input id="selfUser" value="${session ? esc(session.username) : ""}">
         <button class="btn2" onclick="selfCheck()">查我是否在参与名单</button> <span id="selfMsg" class="muted"></span></div>
         <script>
-        var marketCfgs=${JSON.stringify(market.map((t) => { try { return JSON.parse(t.config); } catch { return {}; } }))};
+        var marketCfgs=${jsc(market.map((t) => { try { return JSON.parse(t.config); } catch { return {}; } }))};
         function applyMarket(i){if(typeof applyCfg==='function'){applyCfg(marketCfgs[i]);window.scrollTo(0,0);}
           else alert('登录后在开奖表单套用');}
         async function selfCheck(){var tid=document.getElementById('selfTopic').value;
@@ -1128,7 +1131,7 @@ const server = createServer(async (req, res) => {
         ${r.prize_desc ? "· 奖品：" + esc(r.prize_desc) : ""}</p>
         <div class="card">${r.winners.map((w) => `<p>${w.avatar ? `<img class="av" src="${esc(w.avatar)}"> ` : ""}#${w.floor} @${esc(w.username)}${w.tier ? ` <span class="gold">${esc(w.tier)}</span>` : ""}${w.team_mate_of ? ` <span class="muted">（@${esc(w.team_mate_of)} 的队友）</span>` : ""}${w.promoted_from_backup ? ` <span class="muted">（替补顺延）</span>` : ""}
           <span class="muted">${w.claimed ? "已领取" : w.prize_enc ? "待领取" : "奖品待填"}${!w.claimed && w.deadline ? " · 截止 " + esc(w.deadline.slice(0, 10)) : ""}</span>
-          ${isHost && !w.claimed ? `<button class="btn2" onclick="voidWinner('${esc(w.username)}')">作废</button>` : ""}</p>`).join("")}
+          ${isHost && !w.claimed ? `<button class="btn2" onclick="${esc(`voidWinner(${jsc(w.username)})`)}">作废</button>` : ""}</p>`).join("")}
         ${r.backups.length ? `<p class="muted">替补顺序：${r.backups.map((b, i) => `${i + 1}. #${b.floor} @${esc(b.username)}${b.tier ? "(" + esc(b.tier) + ")" : ""}${b.status === "promoted" ? "（已顺延）" : ""}`).join(" · ")}</p>` : ""}
         ${r.winner_history.length ? `<p class="muted">变更记录：${r.winner_history.map((h) => `@${esc(h.username)} ${esc(h.reason)}`).join("；")}</p>` : ""}
         ${r.predict_hits.length ? `<p>🔮 预测命中：${r.predict_hits.map((h) => `#${h.floor} @${esc(h.username)}`).join(" ")}</p>` : ""}
@@ -1167,23 +1170,23 @@ const server = createServer(async (req, res) => {
         可到 <a href="/verify">公平验证页</a> 粘贴种子和名单独立重算。</p></div>
         <script>
         async function post(url,body){return (await fetch(url,{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify(body)})).json();}
-        async function claim(){const d=await post('/api/claim',{id:'${r.id}'});
+        async function claim(){const d=await post('/api/claim',{id:${jsc(r.id)}});
           document.getElementById('prize').textContent=d.ok?d.prize:(d.error||'领取失败');}
         async function giveUp(){if(!confirm('确定放弃中奖？替补将顺延。'))return;
-          const d=await post('/api/give-up',{id:'${r.id}'});alert(d.ok?'已放弃':'（'+d.error+'）');location.reload();}
+          const d=await post('/api/give-up',{id:${jsc(r.id)}});alert(d.ok?'已放弃':'（'+d.error+'）');location.reload();}
         async function voidWinner(u){const reason=prompt('作废 @'+u+' 的原因（必填，会公开）：');if(!reason)return;
-          const d=await post('/api/void-winner',{id:'${r.id}',username:u,reason});
+          const d=await post('/api/void-winner',{id:${jsc(r.id)},username:u,reason});
           alert(d.ok?'已作废'+(d.promoted?'，替补 @'+d.promoted+' 已顺延':''):'（'+d.error+'）');location.reload();}
-        async function savePrizes(){const d=await post('/api/save-prizes',{id:'${r.id}',
+        async function savePrizes(){const d=await post('/api/save-prizes',{id:${jsc(r.id)},
           prizes:document.getElementById('fillPrizes').value.split('\\n').filter(Boolean)});
           document.getElementById('msg').textContent=d.ok?'已补填 '+d.filled+' 份':'（'+d.error+'）';}
-        async function confirmReceipt(){const d=await post('/api/confirm-receipt',{id:'${r.id}'});
+        async function confirmReceipt(){const d=await post('/api/confirm-receipt',{id:${jsc(r.id)}});
           alert(d.ok?'已确认收到':'（'+d.error+'）');location.reload();}
-        async function postShow(){const d=await post('/api/message',{id:'${r.id}',
+        async function postShow(){const d=await post('/api/message',{id:${jsc(r.id)},
           text:document.getElementById('showMsg').value});
           alert(d.ok?'已发布':'（'+d.error+'）');location.reload();}
-        var winnerNames=${JSON.stringify(r.winners.map((w) => "@" + w.username))};
-        var poolNames=${JSON.stringify(r.participants.map((x) => "@" + x.username))};
+        var winnerNames=${jsc(r.winners.map((w) => "@" + w.username))};
+        var poolNames=${jsc(r.participants.map((x) => "@" + x.username))};
         function playAnim(){var el=document.getElementById('anim');var names=poolNames.length?poolNames:winnerNames;
           var i=0;var timer=setInterval(function(){el.textContent=names[Math.floor(Math.random()*names.length)];
             if(++i>30){clearInterval(timer);el.textContent='🎉 '+winnerNames.join('  ');
@@ -1193,7 +1196,7 @@ const server = createServer(async (req, res) => {
           document.body.appendChild(d);
           (function(el){requestAnimationFrame(function(){el.style.top='110vh';el.style.transform='rotate(540deg)';});
             setTimeout(function(){el.remove();},3000);})(d);}}
-        function copyAll(){var text='🎉 中奖名单：${esc(r.topic_title)}\\n'+winnerNames.join(' ')+'\\n${SITE}/s/${r.id}';
+        function copyAll(){var text=${jsc("🎉 中奖名单：" + r.topic_title + "\n")}+winnerNames.join(' ')+${jsc("\n" + SITE + "/s/" + r.id)};
           navigator.clipboard.writeText(text);alert('已复制');}
         function poster(winOnly){var c=document.createElement('canvas');c.width=800;c.height=1000;
           var x=c.getContext('2d');x.fillStyle='#0a0a0a';x.fillRect(0,0,800,1000);
@@ -1201,7 +1204,7 @@ const server = createServer(async (req, res) => {
           x.fillStyle='#c9a86a';x.font='bold 44px sans-serif';x.textAlign='center';
           x.fillText(winOnly?'🎉 中奖海报':'🎉 开奖公布',400,120);
           x.fillStyle='#eee';x.font='30px sans-serif';
-          var title=${JSON.stringify(r.topic_title)};
+          var title=${jsc(r.topic_title)};
           x.fillText(title.slice(0,22),400,190);
           x.font='34px sans-serif';x.fillStyle='#c9a86a';
           winnerNames.slice(0,12).forEach(function(n,i){x.fillText(n,400,280+i*52);});
@@ -1210,7 +1213,7 @@ const server = createServer(async (req, res) => {
           var qr=new Image();qr.crossOrigin='anonymous';
           qr.onload=function(){x.drawImage(qr,620,760,140,140);download();};
           qr.onerror=function(){download();};
-          qr.src='https://api.qrserver.com/v1/create-qr-code/?size=140x140&data='+encodeURIComponent('${SITE}/s/${r.id}');
+          qr.src='https://api.qrserver.com/v1/create-qr-code/?size=140x140&data='+encodeURIComponent(${jsc(SITE + "/s/" + r.id)});
           function download(){var a=document.createElement('a');
             a.download='lottery-poster.png';a.href=c.toDataURL('image/png');a.click();}}
         </script>`, session));
@@ -1315,19 +1318,19 @@ const server = createServer(async (req, res) => {
         ${session ? `<label>留言（每人一条，100 字内）</label><input id="wallText" maxlength="100">
         <button class="btn2" onclick="postWall()">发布留言</button>` : `<p class="muted"><a href="/login">登录</a>后留言</p>`}</div>
         <script>async function follow(){await fetch('/api/follow',{method:'POST',headers:{'Content-Type':'application/json'},
-          body:JSON.stringify({host:'${esc(row.host)}'})});location.reload();}
+          body:JSON.stringify({host:${jsc(row.host)}})});location.reload();}
         async function fav(){await fetch('/api/favorite',{method:'POST',headers:{'Content-Type':'application/json'},
           body:JSON.stringify({topic_id:${topicId}})});location.reload();}
         async function postWall(){const d=await (await fetch('/api/wall',{method:'POST',headers:{'Content-Type':'application/json'},
           body:JSON.stringify({topic_id:${topicId},text:document.getElementById('wallText').value})})).json();
           alert(d.ok?'已发布':'（'+d.error+'）');location.reload();}
-        function copyBadge(){navigator.clipboard.writeText('[![抽奖进度](${SITE}/badge/${topicId}.svg)](${SITE}/join/${topicId})');
+        function copyBadge(){navigator.clipboard.writeText(${jsc(`[![抽奖进度](${SITE}/badge/${topicId}.svg)](${SITE}/join/${topicId})`)});
           alert('徽章 Markdown 已复制，贴到帖子里即可');}
         document.getElementById('partSearch').addEventListener('input',function(e){
           var q=e.target.value.trim().toLowerCase();
           document.querySelectorAll('.partRow').forEach(function(row){
             row.style.display=(!q||row.dataset.user.indexOf(q)>=0||row.dataset.floor===q)?'':'none';});});
-        var partNames=${JSON.stringify(participants.map((x) => "#" + x.floor + " @" + x.username))};
+        var partNames=${jsc(participants.map((x) => "#" + x.floor + " @" + x.username))};
         function listImage(){var rows=Math.ceil(partNames.length/2)||1;
           var c=document.createElement('canvas');c.width=900;c.height=140+rows*36;
           var x=c.getContext('2d');x.fillStyle='#0a0a0a';x.fillRect(0,0,c.width,c.height);
@@ -1343,16 +1346,16 @@ const server = createServer(async (req, res) => {
           x.fillStyle='#c9a86a';x.font='bold 46px sans-serif';x.textAlign='center';
           x.fillText('🎁 抽奖进行中',400,150);
           x.fillStyle='#eee';x.font='32px sans-serif';
-          x.fillText(${JSON.stringify(cfg.topic_title)}.slice(0,22),400,240);
+          x.fillText(${jsc(cfg.topic_title)}.slice(0,22),400,240);
           x.font='40px sans-serif';x.fillStyle='#c9a86a';
           x.fillText('已参与 '+${participants.length}${cfg.threshold ? " + ' / " + cfg.threshold + " 人'" : ""},400,380);
           x.fillStyle='#999';x.font='26px sans-serif';
-          x.fillText(${JSON.stringify(cfg.deadline ? "截止 " + cfg.deadline.slice(0, 16).replace("T", " ") : "满人数开奖")},400,470);
+          x.fillText(${jsc(cfg.deadline ? "截止 " + cfg.deadline.slice(0, 16).replace("T", " ") : "满人数开奖")},400,470);
           x.fillText('許諾抽奖',400,930);
           var qr=new Image();qr.crossOrigin='anonymous';
           qr.onload=function(){x.drawImage(qr,330,560,140,140);dl();};
           qr.onerror=function(){dl();};
-          qr.src='https://api.qrserver.com/v1/create-qr-code/?size=140x140&data='+encodeURIComponent('${SITE}/join/${topicId}');
+          qr.src='https://api.qrserver.com/v1/create-qr-code/?size=140x140&data='+encodeURIComponent(${jsc(SITE + "/join/" + topicId)});
           function dl(){var a=document.createElement('a');a.download='countdown-poster.png';
             a.href=c.toDataURL('image/png');a.click();}}
         </script>`, session));
@@ -1405,8 +1408,10 @@ const server = createServer(async (req, res) => {
               let v;do{v=await nextU32();}while(v>=limit);const j=v%(i+1);[a[i],a[j]]=[a[j],a[i]];}
             order=a;
           }
-          document.getElementById('out').innerHTML='<p class="muted">洗牌顺序（前列即中奖）：</p>'+
-            order.map((p,i)=>'<p>'+(i+1)+'. #'+p.floor+' @'+p.username+'</p>').join('');
+          var out=document.getElementById('out');var heading=document.createElement('p');
+          heading.className='muted';heading.textContent='洗牌顺序（前列即中奖）：';out.replaceChildren(heading);
+          order.forEach(function(p,i){var row=document.createElement('p');
+            row.textContent=(i+1)+'. #'+p.floor+' @'+p.username;out.appendChild(row);});
         }
         </script>`, session));
     }
@@ -1491,9 +1496,9 @@ const server = createServer(async (req, res) => {
         <div class="card"><b>开奖记录</b>${hosted.map((d) => `<p><a href="/r/${d.id}">${esc(d.topic_title)}</a>
           <span class="muted">参与 ${d.participant_count} · 中奖 ${d.count} · ${esc((d.created_at || "").slice(0, 10))}</span></p>`).join("") || `<p class="muted">暂无</p>`}</div>
         <script>async function follow(){await fetch('/api/follow',{method:'POST',headers:{'Content-Type':'application/json'},
-          body:JSON.stringify({host:'${esc(name)}'})});location.reload();}
+          body:JSON.stringify({host:${jsc(name)}})});location.reload();}
         async function importBlacklist(){const d=await (await fetch('/api/import-blacklist',{method:'POST',
-          headers:{'Content-Type':'application/json'},body:JSON.stringify({from:'${esc(name)}'})})).json();
+          headers:{'Content-Type':'application/json'},body:JSON.stringify({from:${jsc(name)}})})).json();
           alert(d.ok?'已导入，黑名单共 '+d.total+' 人':'（'+d.error+'）');}</script>`, session));
     }
     if (path === "/me") {
@@ -1609,7 +1614,7 @@ const server = createServer(async (req, res) => {
           x.fillStyle='#c9a86a';x.font='bold 44px sans-serif';x.textAlign='center';
           x.fillText('📅 本月战报',400,140);
           x.fillStyle='#eee';x.font='36px sans-serif';
-          x.fillText('@${esc(session.username)} · ${month}',400,230);
+          x.fillText(${jsc("@" + session.username + " · " + month)},400,230);
           x.fillText('开奖 ${monthDraws.length} 次',400,360);
           x.fillText('参与 ${monthParticipants} 人次',400,450);
           x.fillText('中奖 ${monthWinners} 人',400,540);
@@ -1736,10 +1741,11 @@ const server = createServer(async (req, res) => {
         <body><h1>🎁 <span class="gold">${esc(title)}</span></h1>
         <div id="roll">${r ? "点击开始揭晓" : "抽奖进行中，已参与 " + row.current + " 人"}</div>
         ${r ? `<button class="btn" onclick="play()">开始揭晓</button>
-        <script>var names=${JSON.stringify(names)};var winners=${JSON.stringify(winners)};
+        <script>var names=${jsc(names)};var winners=${jsc(winners)};
         function play(){var el=document.getElementById('roll');var i=0;
           var t=setInterval(function(){el.textContent=names[Math.floor(Math.random()*names.length)]||'';
-            if(++i>40){clearInterval(t);el.innerHTML='🎉 '+winners.join('<br>🎉 ');}},90);}</script>`
+            if(++i>40){clearInterval(t);el.replaceChildren();winners.forEach(function(w){
+              var row=document.createElement('div');row.textContent='🎉 '+w;el.appendChild(row);});}},90);}</script>`
         : `<script>setTimeout(function(){location.reload();},30000);</script>`}
         </body></html>`);
     }
