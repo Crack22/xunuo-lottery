@@ -2630,12 +2630,31 @@ const prize=$('prizeDesc').value.trim()||'神秘奖品';
 const kw=$('keyword').value.trim();
 const tiers=collectTiers();
 const count=tiers?tiers.reduce((n,t)=>n+t.count,0):(parseInt($('count').value)||1);
-const tierText=tiers?tiers.map(t=>t.name+' '+t.count+' 名').join('、'):'共 '+count+' 名';
+const tierText=tiers?tiers.map(t=>t.name+' '+t.count+' 名').join(' · '):'共 '+count+' 名';
 const NL=String.fromCharCode(10);
-const text=['🎁【抽奖】'+prize,'','奖品：'+prize+'（'+tierText+'）',
-'参与方式：在本帖回复'+(kw?'，回复需包含关键词「'+kw+'」':'')+'即可，每人限参与一次。',
-'开奖方式：使用許諾抽奖随机抽取回复楼层，种子哈希开奖前公布，结果公开可验证。',
-'领奖方式：中奖后登录抽奖站自助领取。','','祝大家好运，欧皇就是你！🍀'].join(NL);
+const text=[
+'# 🎁 '+prize+' · 抽奖活动',
+'',
+'一份心意，送给Discourse 论坛的朋友们。',
+'',
+'---',
+'',
+'**奖品**',
+prize+'（'+tierText+'）',
+'',
+'**参与方式**',
+'在本帖回复即可参与'+(kw?'，回复需包含关键词「'+kw+'」':'')+'。每位用户限参与一次，重复回复不增加中奖概率。',
+'',
+'**开奖方式**',
+'使用 [許諾抽奖]('+location.origin+') 随机抽取回复楼层。随机种子哈希开奖前公布，开奖结果公开可查、可独立验证。',
+'',
+'**领奖方式**',
+'中奖后登录抽奖站，在开奖结果页自助领取奖品。',
+'',
+'---',
+'',
+'愿好运与你不期而遇。🍀'
+].join(NL);
 $('postTemplateBox').style.display='block';
 $('postTemplateText').value=text;
 $('msg').innerHTML='<span class="ok">文案已生成，在下面复制贴到论坛发帖。</span>';
@@ -2904,22 +2923,31 @@ $('postTemplateBtn').onclick=()=>{
   const topicId=m?m[1]:'';
   const tiers=collectTiers();
   const count=tiers?tiers.reduce((s,t)=>s+t.count,0):(parseInt($('count').value)||1);
-  const tierText=tiers?tiers.map(t=>t.name+' '+t.count+' 人').join('、'):count+' 人';
+  const tierText=tiers?tiers.map(t=>t.name+' '+t.count+' 名').join(' · '):'共 '+count+' 名';
+  const prize=$('prizeDesc').value.trim();
   const lines=[];
-  lines.push('🎉 抽奖活动'+($('prizeDesc').value.trim()?'：'+$('prizeDesc').value.trim():''));
+  lines.push('# 🎁 '+(prize||'抽奖活动'));
   lines.push('');
-  if($('prizeDesc').value.trim())lines.push('奖品：'+$('prizeDesc').value.trim());
-  lines.push('中奖人数：'+tierText);
-  if($('keyword').value.trim())lines.push('参与方式：回复本帖，回复里包含关键词「'+$('keyword').value.trim()+'」即为有效参与（多个关键词含任意一个即可）。');
-  else lines.push('参与方式：回复本帖即可参与。');
+  lines.push('一份心意，送给Discourse 论坛的朋友们。');
+  lines.push('');
+  lines.push('---');
+  lines.push('');
+  lines.push('**奖品**');
+  lines.push((prize||'神秘奖品')+'（'+tierText+'）');
+  lines.push('');
+  lines.push('**参与方式**');
+  if($('keyword').value.trim())lines.push('回复本帖，回复包含关键词「'+$('keyword').value.trim()+'」即为有效参与（多个关键词含任意一个即可）。每位用户限参与一次。');
+  else lines.push('回复本帖即可参与。每位用户限参与一次，重复回复不增加中奖概率。');
+  lines.push('');
+  lines.push('**开奖方式**');
   if($('autoDraw').checked){
     const t=autoTrigger();
-    if(t.mode==='count')lines.push('开奖方式：有效参与满 '+t.threshold+' 人后系统自动开奖，只取最先满的 '+t.threshold+' 人进入抽奖池。');
-    else if(t.mode==='time')lines.push('开奖方式：'+fmtTime(t.draw_at)+' 系统自动开奖。');
-    else lines.push('开奖方式：有效参与满 '+t.threshold+' 人或到 '+fmtTime(t.draw_at)+'，先到为准自动开奖。');
-  }else lines.push('开奖方式：楼主手动开奖。');
+    if(t.mode==='count')lines.push('有效参与满 '+t.threshold+' 人后系统自动开奖，只取最先满的 '+t.threshold+' 人进入抽奖池，满人之后回复的不计入。');
+    else if(t.mode==='time')lines.push(fmtTime(t.draw_at)+' 系统自动开奖。');
+    else lines.push('有效参与满 '+t.threshold+' 人或到 '+fmtTime(t.draw_at)+'，先到为准自动开奖。');
+  }else lines.push('由楼主手动开奖，随机抽取回复楼层。');
   const backupCount=parseInt($('backupCount').value)||0;
-  if(backupCount)lines.push('替补：另设替补 '+backupCount+' 人'+(tiers?'（每档）':'')+'，中奖人作废或过期未领时按顺序顶上。');
+  if(backupCount)lines.push('另设替补 '+backupCount+' 人'+(tiers?'（每档）':'')+'，中奖人作废或过期未领取时按顺序顶上。');
   lines.push('');
   if(topicId){
     lines.push('![抽奖进度]('+location.origin+'/badge/'+topicId+'.svg)');
@@ -2927,8 +2955,12 @@ $('postTemplateBtn').onclick=()=>{
     lines.push('参与名单与中奖概率：'+location.origin+'/join/'+topicId);
     lines.push('');
   }
+  lines.push('---');
+  lines.push('');
   lines.push(document.getElementById('fairText').value);
-  $('postTemplateText').value=lines.join('\\n');
+  lines.push('');
+  lines.push('愿好运与你不期而遇。🍀');
+  $('postTemplateText').value=lines.join(String.fromCharCode(10));
   $('postTemplateBox').style.display='block';
   $('postTemplateBox').scrollIntoView({behavior:'smooth',block:'nearest'});
 };
