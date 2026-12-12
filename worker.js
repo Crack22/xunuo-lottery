@@ -1429,7 +1429,18 @@ async function autoIndexRemove(env, topicId) {
 async function maybeAutoDraw(env, auto) {
   const existing = await findDrawByTopicIndex(env, auto.topic_id);
   if (existing) { await env.LOTTERY_KV.delete("auto:" + auto.topic_id); await autoIndexRemove(env, auto.topic_id); return existing; }
+  const dueSoon = auto.draw_at && Date.now() >= Date.parse(auto.draw_at);
+  if (!dueSoon && auto.stream_len !== undefined && auto.last_full_at
+      && Date.now() - Date.parse(auto.last_full_at) < 600000) {
+    try {
+      const head = await (await fetch(`${FORUM}/t/${auto.topic_id}.json`, { headers: { Accept: "application/json" } })).json();
+      const streamLen = head.post_stream?.stream?.length;
+      if (streamLen === auto.stream_len) return null; // 回复数没变，10 分钟内不重复拉全帖
+    } catch {}
+  }
   const { topic, posts, op } = await fetchTopic(auto.topic_id);
+  auto.stream_len = topic.post_stream?.stream?.length;
+  auto.last_full_at = new Date().toISOString();
   const participants = await buildParticipantsAsync(env, posts, op, auto.opts);
   const prevCurrent = auto.current;
   auto.current = participants.length;
@@ -1893,8 +1904,8 @@ details[open]>summary::before{content:"▾ "}
 #drawOverlay .revealList{margin-top:18px;font-size:19px;line-height:1.9;color:#f2f2f2}
 #drawOverlay .revealList .floor{color:#c9a86a;font-weight:700;margin-right:10px}
 @media (max-width:700px){
-  body{padding-bottom:64px}
-  .nav{position:fixed;left:0;right:0;bottom:0;z-index:50;background:rgba(16,16,16,.96);border-top:1px solid #2a2a2a;margin:0;padding:8px 10px;flex-wrap:nowrap;overflow-x:auto;-webkit-overflow-scrolling:touch}
+  body{padding-bottom:calc(76px + env(safe-area-inset-bottom))}
+  .nav{position:fixed;left:0;right:0;bottom:0;z-index:50;background:rgba(16,16,16,.96);border-top:1px solid #2a2a2a;margin:0;padding:8px 10px calc(8px + env(safe-area-inset-bottom));flex-wrap:nowrap;overflow-x:auto;-webkit-overflow-scrolling:touch}
   .nav a{flex:none;padding:8px 14px}
   .nav .spacer{display:none}
   .nav .user{flex:none;align-self:center}
@@ -1933,7 +1944,7 @@ function page(title, inner, og) {
 <link rel="apple-touch-icon" href="/icon.svg">
 <meta name="theme-color" content="#0a0a0a">
 <meta name="apple-mobile-web-app-capable" content="yes">
-<meta name="apple-mobile-web-app-title" content="許諾抽奖"><script>try{if(localStorage.getItem('lottery-theme')==='light')document.documentElement.classList.add('light')}catch(e){}</script><style>${CSS}</style></head><body><div class="wrap">${inner}</div>
+<meta name="apple-mobile-web-app-title" content="許諾抽奖"><script>try{var _t=localStorage.getItem('lottery-theme');if(_t==='light'||(!_t&&matchMedia('(prefers-color-scheme: light)').matches))document.documentElement.classList.add('light')}catch(e){}</script><style>${CSS}</style></head><body><div class="wrap">${inner}</div>
 <script>
 function toggleTheme(){
   var light=document.documentElement.classList.toggle('light');
@@ -2520,6 +2531,26 @@ $('shareCfgBtn').onclick=()=>{
   $('shareCfgBtn').textContent='已复制';
   setTimeout(()=>$('shareCfgBtn').textContent='复制配置链接',2000);
 };
+(function draftAutosave(){
+  const ids=['topic','prizeDesc','count','keyword','exclude','threshold'];
+  try{
+    const saved=JSON.parse(localStorage.getItem('lottery-draft')||'null');
+    if(saved&&!location.hash.includes('cfg=')){
+      ids.forEach(id=>{const el=document.getElementById(id);if(el&&saved[id])el.value=saved[id];});
+      if(saved.topic)$('msg').innerHTML='<span class="muted">已恢复上次没提交的草稿。</span>';
+    }
+  }catch(e){}
+  ids.forEach(id=>{
+    const el=document.getElementById(id);
+    if(el)el.addEventListener('input',()=>{
+      try{
+        const data={};
+        ids.forEach(i=>{const e=document.getElementById(i);if(e)data[i]=e.value;});
+        localStorage.setItem('lottery-draft',JSON.stringify(data));
+      }catch(e){}
+    });
+  });
+})();
 (function applySharedCfg(){
   const m=location.hash.match(/#cfg=([A-Za-z0-9+/=]+)/);
   if(!m)return;
@@ -2550,12 +2581,25 @@ const altHint=(dupAvatars||dupTexts)
 $('listCard').innerHTML=winnersHtml+altHint+(d.seed_commitment?'<p class="muted">本次开奖种子哈希（开奖前承诺，开奖后可验证）：'+escapeHtml(d.seed_commitment.slice(0,16))+'…</p>':'')+'<b>参与名单（'+d.participants.length+' 人）</b><table><tr><th>楼层</th><th>用户</th><th>回复</th><th>时间</th></tr>'+
     d.participants.map(p=>'<tr><td>#'+p.floor+'</td><td>'+(p.avatar?'<img class="avatar" src="'+p.avatar+'">':'')+'@'+escapeHtml(p.username)+'</td><td class="muted">'+escapeHtml(p.excerpt)+'</td><td class="muted">'+fmtTime(p.created_at)+'</td></tr>').join('')+'</table>';
 };
+function confirmSummary(action){
+  const o=opts();const ps=prizeSettings();
+  const lines=[action+'确认：',
+    '帖子：'+($('topic').value.trim()||'（没填）'),
+    '中奖人数：'+(ps.tiers?ps.tiers.map(t=>t.name+' '+t.count+' 人').join('、'):o.count+' 人'),
+    o.keyword?'关键词：'+o.keyword:'关键词：无',
+    '排除楼主：'+(o.excludeOp?'是':'否'),
+    ps.use_pool?'奖品来源：奖品池「'+(ps.pool_category||'默认库存')+'」':'奖品来源：手动填写',
+    ps.backup_count?'替补：'+ps.backup_count+' 人（'+(ps.backup_mode==='manual'?'手动顺延':'自动顺延')+'）':'替补：无',
+    o.tail_digit!==null&&o.tail_digit!==undefined?'尾数玩法：尾号 '+o.tail_digit:'抽取方式：随机'];
+  return confirm(lines.join(String.fromCharCode(10)));
+}
 $('drawBtn').onclick=async()=>{
-  if(!confirm('确认开奖？结果会生成公开链接。'))return;
+  if(!confirmSummary('开奖'))return;
   $('drawBtn').disabled=true;$('msg').textContent='开奖中…';
   const d=await (await fetch('/api/draw',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({...opts(),...prizeSettings(),seed_token:window._seedToken||''})})).json();
   $('drawBtn').disabled=false;
   if(!d.ok){$('msg').innerHTML='<span class="err">'+escapeHtml(d.error)+'</span>';return;}
+  try{localStorage.removeItem('lottery-draft')}catch(e){}
   $('msg').innerHTML='<span class="ok">开奖完成</span>';
   playDrawAnimation(d.participants||d.winners,d.winners);
   window._atWinners=d.winners.map(w=>'@'+w.username).join(' ');
@@ -2629,7 +2673,7 @@ $('autoBtn').onclick=async()=>{
   const desc=body.mode==='time'?'到 '+fmtTime(body.draw_at)+' 自动开奖'
     :body.mode==='either'?'有效参与满 '+body.threshold+' 人或到 '+fmtTime(body.draw_at)+'，先到为准自动开奖'
     :'有效参与满 '+body.threshold+' 人后自动开奖';
-  if(!confirm('确认设置自动开奖？'+desc+'，抽 '+(body.tiers?body.tiers.reduce((s,t)=>s+t.count,0):body.count)+' 人。'))return;
+  if(!confirmSummary('自动开奖（'+desc+'）'))return;
   $('autoBtn').disabled=true;$('msg').textContent='设置中…';
   const d=await (await fetch('/api/auto-draw',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify(body)})).json();
   $('autoBtn').disabled=false;
@@ -2801,7 +2845,7 @@ function resultPage(r, canReply, prizes, viewer) {
     winners = r.winners.map((w, i) => winnerRow(w, `第 ${i + 1} 名`)).join("");
   }
   const participants = r.participants.map((p) =>
-    `<tr><td>#${p.floor}</td><td>${p.avatar ? `<img class="avatar" src="${esc(p.avatar)}">` : ""}@${esc(p.username)}</td><td class="muted">${esc(p.excerpt)}</td></tr>`).join("");
+    `<tr class="partRow" data-user="${esc(p.username.toLowerCase())}"><td>#${p.floor}</td><td>${p.avatar ? `<img class="avatar" src="${esc(p.avatar)}">` : ""}@${esc(p.username)}</td><td class="muted">${esc(p.excerpt)}</td></tr>`).join("");
   const optsText = [
     r.opts.excludeOp ? "排除楼主" : "含楼主",
     "每人只算一次",
@@ -3154,7 +3198,11 @@ async function listDraws(env, limit = 50) {
   draws.sort((a, b) => b.created_at.localeCompare(a.created_at));
   return draws.slice(0, limit);
 }
+let _drawCache = { at: 0, records: null };
 async function listDrawRecords(env, limit = 100) {
+  if (_drawCache.records && Date.now() - _drawCache.at < 60000) {
+    return _drawCache.records.slice(0, limit);
+  }
   const list = await env.LOTTERY_KV.list({ prefix: "draw:", limit: 100 });
   const records = [];
   for (const k of list.keys) {
@@ -3162,6 +3210,7 @@ async function listDrawRecords(env, limit = 100) {
     if (v) records.push(JSON.parse(v));
   }
   records.sort((a, b) => b.created_at.localeCompare(a.created_at));
+  _drawCache = { at: Date.now(), records };
   return records.slice(0, limit);
 }
 async function mergeCfProgress(env, autos) {
@@ -3335,6 +3384,7 @@ ${navHtml("join")}
     </svg>`;
   })()}
   <div class="avatarWall" id="avatarWall">${wall}</div>
+  <input type="text" id="partSearch" placeholder="搜索用户名，找找自己在不在" style="margin:8px 0">
   <table><tr><th>楼层</th><th>用户</th><th>回复</th></tr><tbody id="participantRows">${rows}</tbody></table>
 </div>
 <script>
@@ -3351,10 +3401,14 @@ async function refreshJoin(){
     document.getElementById('avatarWall').innerHTML=d.participants.filter(p=>p.avatar)
       .map(p=>'<img src="'+escapeHtml(p.avatar)+'" title="#'+p.floor+' @'+escapeHtml(p.username)+'" alt="@'+escapeHtml(p.username)+'">').join('');
     document.getElementById('participantRows').innerHTML=d.participants.length
-      ?d.participants.map(p=>'<tr><td>#'+p.floor+'</td><td>'+(p.avatar?'<img class="avatar" src="'+escapeHtml(p.avatar)+'">':'')+'@'+escapeHtml(p.username)+'</td><td class="muted">'+escapeHtml(p.excerpt)+'</td></tr>').join('')
+      ?d.participants.map(p=>'<tr class="partRow" data-user="'+escapeHtml(p.username.toLowerCase())+'"><td>#'+p.floor+'</td><td>'+(p.avatar?'<img class="avatar" src="'+escapeHtml(p.avatar)+'">':'')+'@'+escapeHtml(p.username)+'</td><td class="muted">'+escapeHtml(p.excerpt)+'</td></tr>').join('')
       :'<tr><td colspan="3" class="muted">还没有有效参与者</td></tr>';
   }catch(e){}
 }
+document.getElementById('partSearch').addEventListener('input',function(){
+  const q=this.value.trim().toLowerCase();
+  document.querySelectorAll('.partRow').forEach(r=>{r.style.display=!q||r.dataset.user.includes(q)?'':'none';});
+});
 setInterval(refreshJoin,30000);
 </script>`));
 }
@@ -3545,6 +3599,18 @@ ${navHtml("panel", userNav(session))}
     </select>
     <input type="text" id="poolCategoryNew" placeholder="新分类名，如：月卡 CDK、兑换码" style="${poolCats.length ? "display:none;" : ""}margin-top:8px">
     <textarea id="poolText" style="min-height:80px" placeholder="一行一份奖品，粘贴进来点添加"></textarea>
+    <p class="muted" style="margin:6px 0"><label style="cursor:pointer;color:#c9a86a">从 txt 文件导入<input type="file" id="poolFile" accept=".txt,text/plain" style="display:none"></label><span id="poolFileMsg"></span></p>
+<script>
+document.getElementById('poolFile').addEventListener('change',function(){
+  const f=this.files[0];if(!f)return;
+  f.text().then(t=>{
+    const lines=t.split(String.fromCharCode(10)).map(x=>x.trim()).filter(Boolean);
+    const ta=document.getElementById('poolText');
+    ta.value=(ta.value.trim()?ta.value.trim()+String.fromCharCode(10):'')+lines.join(String.fromCharCode(10));
+    document.getElementById('poolFileMsg').textContent=' 已导入 '+lines.length+' 行，点「添加到该分类」入库。';
+  });
+});
+</script>
     <button class="btn ghost" id="poolCreateCatBtn">只创建分类</button>
     <button class="btn ghost" id="poolAddBtn">添加到该分类</button>
     <button class="btn ghost" id="poolClearBtn">清空该分类</button>
@@ -3638,6 +3704,19 @@ ${navHtml("panel", userNav(session))}
     <label>Webhook 通知地址（选填，https；自动开奖完成、奖品被领取、替补顺延时 POST JSON 通知）</label>
     <input type="text" id="webhook" placeholder="https://…" value="${esc(settings.webhook || "")}">
     <p class="muted">填好后点左栏「我的默认设置」里的保存设置生效。</p>
+    <button class="btn ghost" id="exportSettingsBtn">导出我的设置备份（JSON）</button>
+    <p class="muted">含默认设置和配置模板，不含任何 Token/密码。</p>
+<script>
+document.getElementById('exportSettingsBtn').onclick=async()=>{
+  const d=await (await fetch('/api/settings')).json();
+  if(!d.ok)return;
+  const blob=new Blob([JSON.stringify(d.settings,null,2)],{type:'application/json'});
+  const a=document.createElement('a');
+  a.href=URL.createObjectURL(blob);
+  a.download='lottery-settings-backup.json';
+  a.click();
+};
+</script>
   </div>
 </div>
 </div>
