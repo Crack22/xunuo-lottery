@@ -2393,6 +2393,15 @@ $('postTemplateBtn').onclick=()=>{
   }
   place();
   window.addEventListener('resize',place);
+  // 两栏吸顶：栏比屏幕高时先正常滚到底部再吸住，避免底部内容够不着
+  function stickTop(){
+    document.querySelectorAll('.stickyCol').forEach(col=>{
+      col.style.top=Math.min(20,window.innerHeight-col.offsetHeight-20)+'px';
+    });
+  }
+  stickTop();
+  window.addEventListener('resize',stickTop);
+  setTimeout(stickTop,300);
 })();
 renderPrizes();
 loadMe();
