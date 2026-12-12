@@ -52,9 +52,6 @@ CREATE TABLE IF NOT EXISTS settings (username TEXT PRIMARY KEY, data TEXT);
 CREATE TABLE IF NOT EXISTS follows (
   follower TEXT, host TEXT, created_at TEXT, PRIMARY KEY(follower, host)
 );
-CREATE TABLE IF NOT EXISTS user_age (
-  username TEXT PRIMARY KEY, created_at TEXT, fetched_at INTEGER
-);
 CREATE TABLE IF NOT EXISTS notifications (
   id INTEGER PRIMARY KEY AUTOINCREMENT, username TEXT, text TEXT, link TEXT,
   is_read INTEGER DEFAULT 0, created_at TEXT
@@ -249,8 +246,6 @@ function normalizeOpts(body) {
     minLen: clampInt(body.min_len, 0, 500),
     maxFloor: clampInt(body.max_floor, 0, 100000),
     minTrust: clampInt(body.min_trust, 0, 4),
-    minAccountDays: clampInt(body.min_account_days, 0, 3650),
-    strictAge: !!body.strict_age,
     excludeEdited: !!body.exclude_edited,
     weighted: !!body.weighted,
     tailDigit: body.tail_digit === undefined || body.tail_digit === null || body.tail_digit === ""
@@ -325,40 +320,11 @@ function buildParticipants(posts, op, opts) {
   }
   return list.sort((a, b) => a.floor - b.floor);
 }
-// 注册天数门槛：查 /u/<name>.json，本地缓存 7 天；查不到保留（strictAge 时排除）
-async function filterByAccountAge(participants, minDays, strict) {
-  if (!minDays || !participants.length) return participants;
-  const cutoff = Date.now() - minDays * 86400000;
-  const out = [];
-  let fetched = 0;
-  for (const p of participants) {
-    let created = null;
-    const row = db.prepare("SELECT created_at,fetched_at FROM user_age WHERE username=?")
-      .get(p.username.toLowerCase());
-    if (row && Date.now() - row.fetched_at < 7 * 86400000) created = row.created_at;
-    if (!created && fetched < 45) {
-      fetched++;
-      try {
-        const r = await fetch(`${FORUM}/u/${encodeURIComponent(p.username)}.json`,
-          { headers: { Accept: "application/json" }, signal: AbortSignal.timeout(8000) });
-        if (r.ok) {
-          created = (await r.json()).user?.created_at || null;
-          if (created) db.prepare("INSERT INTO user_age(username,created_at,fetched_at) VALUES(?,?,?) ON CONFLICT(username) DO UPDATE SET created_at=excluded.created_at,fetched_at=excluded.fetched_at")
-            .run(p.username.toLowerCase(), created, Date.now());
-        }
-      } catch {}
-    }
-    if (created && Date.parse(created) > cutoff) continue;
-    if (!created && strict) continue;
-    out.push(p);
-  }
-  return out;
-}
 async function collectParticipants(topic, opts) {
   const op = topic.details?.created_by?.username || topic.post_stream.posts[0]?.username;
   const posts = await fetchAllPosts(topic);
   const list = buildParticipants(posts, op, opts);
-  return { op, participants: await filterByAccountAge(list, opts.minAccountDays || 0, !!opts.strictAge) };
+  return { op, participants: list };
 }
 
 // ---------- 奖品池 ----------
@@ -826,7 +792,6 @@ function drawFormHtml(session) {
   <div class="row"><div><label>最小字数</label><input id="minLen" type="number" value="0"></div>
   <div><label>信任等级下限</label><input id="minTrust" type="number" value="0" min="0" max="4"></div>
   <div><label>楼层上限</label><input id="maxFloor" type="number" value="0"></div>
-  <div><label>注册天数下限</label><input id="minDays" type="number" value="0"></div></div>
   <label><input type="checkbox" id="excludeOp" checked> 排除楼主</label>
   <label><input type="checkbox" id="weighted"> 权重抽奖（1+点赞）</label>
   <label><input type="checkbox" id="lucky"> 幸运数字</label>
@@ -867,7 +832,6 @@ function drawFormHtml(session) {
       min_len:parseInt(document.getElementById('minLen').value)||0,
       min_trust:parseInt(document.getElementById('minTrust').value)||0,
       max_floor:parseInt(document.getElementById('maxFloor').value)||0,
-      min_account_days:parseInt(document.getElementById('minDays').value)||0,
       excludeOp:document.getElementById('excludeOp').checked,
       weighted:document.getElementById('weighted').checked,lucky:document.getElementById('lucky').checked,
       team:document.getElementById('team').checked,predict:document.getElementById('predict').checked,
@@ -894,7 +858,7 @@ function drawFormHtml(session) {
     set('keyword',c.keyword);set('exclude',c.exclude);set('prizeDesc',c.prize_desc);
     set('prizes',(c.prizes||[]).join('\\n'));chk('usePool',c.use_pool);set('poolCat',c.pool_category);
     set('tiers',(c.tiers||[]).map(function(t){return t.name+' '+t.count+(t.pool_category?' '+t.pool_category:'');}).join('\\n'));
-    set('minLen',c.min_len);set('minTrust',c.min_trust);set('maxFloor',c.max_floor);set('minDays',c.min_account_days);
+    set('minLen',c.min_len);set('minTrust',c.min_trust);set('maxFloor',c.max_floor);
     chk('excludeOp',c.excludeOp!==false);chk('weighted',c.weighted);chk('lucky',c.lucky);
     chk('team',c.team);chk('predict',c.predict);set('tail',c.tail_digit);
     set('excludeRecent',c.exclude_recent||0);set('unclaimedLimit',c.unclaimed_limit||0);
