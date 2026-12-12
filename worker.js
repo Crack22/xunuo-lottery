@@ -1676,7 +1676,7 @@ ${banner}
     </div>
     <label>提前填奖品（选填）</label>
     <div id="prizeInputs"></div>
-    <details class="adv" id="advBox"><summary>高级设置（门槛 / 排除 / 替补 / 领取期限）</summary>
+    <div class="adv" id="advBox"><div style="font-size:15px;color:#c9a86a;font-weight:600;padding:8px 0">高级设置（门槛 / 排除 / 替补 / 领取期限）</div>
     <label>排除用户名（选填）</label>
     <input type="text" id="exclude" placeholder="">
     <div class="row">
@@ -1733,7 +1733,7 @@ ${banner}
         </select></div>
     </div>
     <p class="muted">过期未领奖限制：中奖人以前中奖的奖品过期没领（没设期限的按发放 7 天后算过期），累计达到你设置的次数，就不能领取本次奖品。</p>
-    </details>
+    </div>
     <button class="btn ghost" id="previewBtn">预览参与名单</button>
     <button class="btn" id="drawBtn">开奖</button>
     <button class="btn" id="autoBtn" style="display:none">设置自动开奖</button>
